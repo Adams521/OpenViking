@@ -1,0 +1,62 @@
+# generated: 2026-07-08
+# last_updated: 2026-07-08
+# project: OpenViking
+# project_key: NOKEY
+# tracking_system: file-system
+# story_location: _bmad-output/implementation-artifacts
+#
+# STATUS DEFINITIONS:
+# ==================
+# Epic Status:
+#   - backlog: Epic not yet started
+#   - in-progress: Epic actively being worked on
+#   - done: All stories in epic completed
+#
+# Story Status:
+#   - backlog: Story only exists in epic file
+#   - ready-for-dev: Story file created in stories folder
+#   - in-progress: Developer actively working on implementation
+#   - review: Ready for code review
+#   - done: Story completed
+#
+# Retrospective Status:
+#   - optional: Can be completed but not required
+#   - done: Retrospective has been completed
+
+generated: 2026-07-08
+last_updated: 2026-07-08
+project: OpenViking
+project_key: NOKEY
+tracking_system: file-system
+story_location: _bmad-output/implementation-artifacts
+
+development_status:
+  epic-1: done
+  1-1-validate-codegraph-workspace-spike: done
+  1-2-freeze-v1-integration-contracts: done
+  epic-1-retrospective: optional
+  epic-2: backlog
+  2-1-add-code-index-models-and-configuration: backlog
+  2-2-create-ov-managed-code-workspace-and-metadata: backlog
+  2-3-hook-add-resource-to-optional-index-build: backlog
+  2-4-isolate-build-failures-and-warnings: backlog
+  2-5-implement-wait-false-and-stale-semantics: backlog
+  epic-2-retrospective: optional
+  epic-3: backlog
+  3-1-define-provider-protocol-and-codegraph-probe: backlog
+  3-2-implement-stable-code-operations: backlog
+  3-3-enforce-path-mapping-redaction-and-budgets: backlog
+  3-4-add-code-intelligence-http-api: backlog
+  3-5-implement-fallback-contract: backlog
+  epic-3-retrospective: optional
+  epic-4: backlog
+  4-1-add-stable-ov-code-cli: backlog
+  4-2-add-trusted-ov-codegraph-native-cli: backlog
+  4-3-add-mcp-readonly-code-tools: backlog
+  4-4-add-vikingbot-code-tools-and-router: backlog
+  epic-4-retrospective: optional
+  epic-5: backlog
+  5-1-add-telemetry-and-admin-status: backlog
+  5-2-integrate-reindex-and-stale-handling: backlog
+  5-3-add-provider-compatibility-regression-suite: backlog
+  epic-5-retrospective: optional

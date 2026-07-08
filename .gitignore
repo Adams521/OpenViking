@@ -204,6 +204,9 @@ test_scripts/
 examples/data/
 openviking/_version.py
 specs/
+!_bmad-output/specs/
+!_bmad-output/specs/spec-codegraph-integration/
+!_bmad-output/specs/spec-codegraph-integration/**
 .trae/
 .codex/
 .ttadk/
