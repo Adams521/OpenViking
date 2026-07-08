@@ -64,6 +64,8 @@ class BaseChannelConfig(BaseModel):
     type: Any = ChannelType.TELEGRAM  # Default for backwards compatibility
     enabled: bool = True
     ov_tools_enable: bool = True
+    disabled_tools: list[str] = Field(default_factory=list)
+    access_mode: Literal["qa_readonly"] | None = None
     memory_peer: list[str] | None = None
     memory_user: list[str] | None = None  # Deprecated alias for owner-user memory lookup.
 

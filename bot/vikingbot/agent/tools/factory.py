@@ -13,6 +13,7 @@ from vikingbot.agent.tools.ov_file import (
     VikingListTool,
     VikingMemoryCommitTool,
     VikingMultiReadTool,
+    VikingReadTool,
     VikingSearchTool,
 )
 from vikingbot.agent.tools.registry import ToolRegistry
@@ -93,6 +94,7 @@ def register_default_tools(
 
     # Open Viking tools
     if include_viking_tools:
+        registry.register(VikingReadTool())
         registry.register(VikingMultiReadTool())
         registry.register(VikingListTool())
         registry.register(VikingSearchTool())

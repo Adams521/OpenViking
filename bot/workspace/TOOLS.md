@@ -15,14 +15,20 @@ Search for knowledge, documents, code, and resources in OpenViking. Use this as 
 ### Read Content
 ```
 openviking_read(uri: str, level: str = "abstract") -> str
+openviking_multi_read(uris: list[str]) -> str
 ```
-Read resource content from OpenViking. Levels: abstract (summary), overview, read (full content).
+Read resource content from OpenViking. Use `openviking_read` for one URI, or `openviking_multi_read` for one or more full-content reads.
 
 ### List Resources
 ```
 openviking_list(uri: str, recursive: bool = False) -> str
 ```
 List all resources at a specified path.
+
+For the current e2e_perceptor road hazard resource, the root URI is:
+`viking://resources/xs-perception/projects/e2e_perceptor/src/road_hazard_task`
+
+Do not guess shortened roots such as `viking://resources/e2e_perceptor/modules/`; list from `viking://resources/` or use `openviking_search` when unsure.
 
 
 ### ⚠️ CRITICAL: Commit Memories and Events

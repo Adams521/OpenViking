@@ -15,7 +15,6 @@ from openviking_cli.utils import get_logger
 
 logger = get_logger(__name__)
 
-
 class EmbeddingMsgConverter:
     """Converter for Context objects to EmbeddingMsg."""
 

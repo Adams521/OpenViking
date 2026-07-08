@@ -13,6 +13,10 @@ from loguru import logger
 
 from vikingbot.bus.events import InboundMessage, OutboundEventType, OutboundMessage
 from vikingbot.bus.queue import MessageBus
+from vikingbot.channels.access_policy import (
+    RESOURCE_QA_ACCESS_MODE,
+    apply_channel_access_policy,
+)
 from vikingbot.channels.base import BaseChannel
 from vikingbot.channels.openapi_models import (
     ChatRequest,
@@ -461,7 +465,10 @@ class OpenAPIChannel(BaseChannel):
         disabled_tools = list(request.disabled_tools or [])
         if "message" not in disabled_tools:
             disabled_tools.append("message")
-        return {"disabled_tools": disabled_tools}
+        return apply_channel_access_policy(
+            {"disabled_tools": disabled_tools},
+            access_mode=RESOURCE_QA_ACCESS_MODE,
+        )
 
     def _request_openviking_connection(self, request: ChatRequest) -> dict[str, Any] | None:
         if request.openviking_connection:

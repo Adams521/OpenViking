@@ -44,6 +44,7 @@ class TestIsReasoningModel:
             "gpt-4.1",
             "gpt-4.1-mini",
             "doubao-seed-2-0-lite-260428",
+            "qwen3-coder-plus",
             "gpt-3.5-turbo",
             "",
             None,
@@ -105,6 +106,22 @@ class TestReasoningModelTextKwargs:
                 "api_key": "sk-test",
                 "model": "gpt-4o-mini",
                 "api_base": "https://api.openai.com/v1",
+                "max_tokens": 512,
+                "temperature": 0.5,
+            }
+        )
+        kwargs = vlm._build_text_kwargs(prompt="hi")
+        assert kwargs["max_tokens"] == 512
+        assert "max_completion_tokens" not in kwargs
+        assert kwargs["temperature"] == 0.5
+        assert "reasoning_effort" not in kwargs
+
+    def test_qwen3_coder_keeps_openai_compatible_max_tokens(self):
+        vlm = OpenAIVLM(
+            {
+                "api_key": "sk-test",
+                "model": "qwen3-coder-plus",
+                "api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
                 "max_tokens": 512,
                 "temperature": 0.5,
             }

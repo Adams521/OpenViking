@@ -104,6 +104,7 @@ class ToolRegistry:
         self,
         ov_tools_enable: bool = True,
         disabled_tools: list[str] | None = None,
+        allowed_tools: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """
         Get all tool definitions in OpenAI format.
@@ -115,6 +116,7 @@ class ToolRegistry:
             ov_tools_enable: Whether to include OpenViking tools. If False,
                 tools with names starting with "openviking_" will be excluded.
             disabled_tools: Tool names to hide from the model for this request.
+            allowed_tools: Optional allowlist of tool names to expose.
 
         Returns:
             List of tool schemas in OpenAI format, where each schema contains
@@ -131,6 +133,9 @@ class ToolRegistry:
         if disabled_tools:
             disabled = set(disabled_tools)
             tools = [tool for tool in tools if tool.name not in disabled]
+        if allowed_tools is not None:
+            allowed = set(allowed_tools)
+            tools = [tool for tool in tools if tool.name in allowed]
         return [tool.to_schema() for tool in tools]
 
     async def execute(

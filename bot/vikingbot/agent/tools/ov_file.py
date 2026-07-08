@@ -7,11 +7,13 @@ import time
 from abc import ABC
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import unquote, urlsplit
 
 import httpx
 from loguru import logger
 
 from vikingbot.agent.tools.base import Tool, ToolContext
+from vikingbot.channels.access_policy import RESOURCE_QA_ACCESS_MODE
 from vikingbot.openviking_mount.ov_server import VikingClient
 
 
@@ -118,12 +120,51 @@ class OVFileTool(Tool, ABC):
             return f"{memory_uri[: -len('/memories')]}/skills/"
         return "viking://user/skills/"
 
+    @staticmethod
+    def _resource_only_context(tool_context: ToolContext) -> bool:
+        metadata = getattr(tool_context, "channel_metadata", {}) or {}
+        return metadata.get("access_mode") == RESOURCE_QA_ACCESS_MODE
+
+    def _is_resource_uri(self, uri: str | None) -> bool:
+        return self._is_default_root_uri(uri) or self._is_strict_resource_uri(uri)
+
+    def _is_strict_resource_uri(self, uri: str | None) -> bool:
+        normalized = self._normalize_uri(uri)
+        if not normalized:
+            return False
+        parsed = urlsplit(normalized)
+        if parsed.scheme != "viking" or parsed.netloc != "resources":
+            return False
+        if parsed.query or parsed.fragment:
+            return False
+        raw_segments = parsed.path.split("/")
+        if raw_segments and raw_segments[0] == "":
+            raw_segments = raw_segments[1:]
+        for raw_segment in raw_segments:
+            if raw_segment == "":
+                return False
+            segment = unquote(raw_segment)
+            if segment in {".", ".."} or "/" in segment or "\\" in segment:
+                return False
+        return True
+
+    @staticmethod
+    def _item_uri(item: Any) -> str:
+        if isinstance(item, dict):
+            return str(item.get("uri", "") or "")
+        return str(getattr(item, "uri", "") or "")
+
     def _fs_retrieval_uris(
         self,
         client: VikingClient,
         tool_context: ToolContext,
         uri: str | None,
     ) -> list[str]:
+        if self._resource_only_context(tool_context):
+            if not self._is_resource_uri(uri):
+                return []
+            return ["viking://resources/" if self._is_default_root_uri(uri) else (uri or "viking://resources/")]
+
         if getattr(client, "actor_peer_id", None):
             if self._is_default_root_uri(uri):
                 return [uri or "viking://"]
@@ -208,14 +249,20 @@ class VikingListTool(OVFileTool):
                 return f"No resources found at {uri}"
 
             result = []
+            resource_only = self._resource_only_context(tool_context)
             for entry in entries:
+                entry_uri = self._item_uri(entry)
+                if resource_only and not self._is_strict_resource_uri(entry_uri):
+                    continue
                 item = {
                     "name": entry["name"],
                     "size": entry["size"],
-                    "uri": entry["uri"],
+                    "uri": entry_uri,
                     "isDir": entry["isDir"],
                 }
                 result.append(str(item))
+            if not result:
+                return f"No resources found at {uri}"
             return "\n".join(result)
         except Exception as e:
             logger.exception(f"Error processing message: {e}")
@@ -398,6 +445,12 @@ class VikingSearchTool(OVFileTool):
         client = None
         try:
             client = await self._get_client(tool_context)
+            resource_only = self._resource_only_context(tool_context)
+            if resource_only:
+                if not target_uri or self._is_default_root_uri(target_uri):
+                    target_uri = "viking://resources/"
+                elif not self._is_strict_resource_uri(target_uri):
+                    return "Error: This channel can only search viking://resources/."
             memory_owner_user_ids = getattr(tool_context, "memory_owner_user_ids", None)
             legacy_memory_user_ids = getattr(tool_context, "memory_user_ids", None)
 
@@ -425,7 +478,9 @@ class VikingSearchTool(OVFileTool):
                     search_targets.extend([(memory_uri, user_id), (skill_uri, user_id)])
             else:
                 peer_ids = self._memory_peer_ids(tool_context)
-                if not target_uri:
+                if resource_only:
+                    target_uris = ["viking://resources/"] if not target_uri else [target_uri]
+                elif not target_uri:
                     actor_peer_id = getattr(client, "actor_peer_id", None)
                     if actor_peer_id and not peer_ids:
                         peer_ids = [actor_peer_id]
@@ -465,6 +520,17 @@ class VikingSearchTool(OVFileTool):
                     search_kwargs["user_id"] = search_user_id
                 results = await client.search(query, **search_kwargs)
                 filtered_items = self._filter_search_items(results, min_score=min_score)
+                if resource_only:
+                    filtered_items = {
+                        "memory": [],
+                        "resource": [
+                            item
+                            for items in filtered_items.values()
+                            for item in items
+                            if self._is_strict_resource_uri(item.get("uri"))
+                        ],
+                        "skill": [],
+                    }
                 for item_type, items in filtered_items.items():
                     grouped_items[item_type].extend(items)
 
@@ -606,6 +672,7 @@ class VikingGrepTool(OVFileTool):
                 return f"No matches found for pattern: '{pattern}'"
 
             merged_results: dict[str, list[tuple[int, str]]] = {}
+            resource_only = self._resource_only_context(tool_context)
 
             for match in matches:
                 if isinstance(match, dict):
@@ -617,12 +684,19 @@ class VikingGrepTool(OVFileTool):
                     line = getattr(match, "line", "?")
                     content = getattr(match, "content", "")
 
+                match_uri = str(match_uri or "")
+                if resource_only and not self._is_strict_resource_uri(match_uri):
+                    continue
                 if match_uri not in merged_results:
                     merged_results[match_uri] = []
                 merged_results[match_uri].append((line, content))
 
+            filtered_count = sum(len(uri_matches) for uri_matches in merged_results.values())
+            if filtered_count == 0:
+                return f"No matches found for pattern: '{pattern}'"
+
             result_lines = [
-                f"Found {len(matches)} match{'es' if len(matches) != 1 else ''} for pattern '{pattern}':"
+                f"Found {filtered_count} match{'es' if filtered_count != 1 else ''} for pattern '{pattern}':"
             ]
 
             for match_uri, uri_matches in merged_results.items():
@@ -701,10 +775,23 @@ class VikingGlobTool(OVFileTool):
             if not matches:
                 return f"No files found for pattern: {pattern}"
 
-            result_lines = [f"Found {count} file{'s' if count != 1 else ''}:"]
+            resource_only = self._resource_only_context(tool_context)
+            filtered_matches = []
             for match_uri in matches:
                 if isinstance(match_uri, dict):
                     match_uri = match_uri.get("uri", str(match_uri))
+                else:
+                    match_uri = self._item_uri(match_uri) or str(match_uri)
+                if resource_only and not self._is_strict_resource_uri(str(match_uri)):
+                    continue
+                filtered_matches.append(str(match_uri))
+
+            if not filtered_matches:
+                return f"No files found for pattern: {pattern}"
+
+            count = len(filtered_matches)
+            result_lines = [f"Found {count} file{'s' if count != 1 else ''}:"]
+            for match_uri in filtered_matches:
                 result_lines.append(f"📄 {match_uri}")
 
             return "\n".join(result_lines)
@@ -853,6 +940,58 @@ class VikingMemoryCommitTool(OVFileTool):
             await self._release_client(tool_context, client)
 
 
+class VikingReadTool(OVFileTool):
+    """Tool to read content from a single Viking resource."""
+
+    @property
+    def name(self) -> str:
+        return "openviking_read"
+
+    @property
+    def description(self) -> str:
+        return "Read content from one OpenViking resource. For multiple resources, use openviking_multi_read."
+
+    @property
+    def parameters(self) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "uri": {
+                    "type": "string",
+                    "description": "Viking file URI to read from.",
+                },
+                "level": {
+                    "type": "string",
+                    "description": "Read level: abstract, overview, or read.",
+                    "enum": ["abstract", "overview", "read"],
+                    "default": "abstract",
+                },
+            },
+            "required": ["uri"],
+        }
+
+    async def execute(
+        self,
+        tool_context: ToolContext,
+        uri: str,
+        level: str = "abstract",
+        **kwargs: Any,
+    ) -> str:
+        client = None
+        try:
+            if not uri:
+                return "Error: No URI provided."
+            if self._resource_only_context(tool_context) and not self._is_strict_resource_uri(uri):
+                return "Error: This channel can only read viking://resources/."
+            client = await self._get_client(tool_context)
+            return await client.read_content(uri, level=level)
+        except Exception as e:
+            logger.exception(f"Error in VikingReadTool: {e}")
+            return f"Error reading from Viking: {str(e)}"
+        finally:
+            await self._release_client(tool_context, client)
+
+
 class VikingMultiReadTool(OVFileTool):
     """Tool to read content from multiple Viking resources concurrently."""
 
@@ -889,6 +1028,10 @@ class VikingMultiReadTool(OVFileTool):
         try:
             if not uris:
                 return "Error: No URIs provided."
+            if self._resource_only_context(tool_context):
+                blocked_uris = [uri for uri in uris if not self._is_strict_resource_uri(uri)]
+                if blocked_uris:
+                    return "Error: This channel can only read viking://resources/."
 
             client = await self._get_client(tool_context)
             max_concurrent = 10

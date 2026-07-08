@@ -9,9 +9,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from vikingbot.agent import loop as loop_module
 from vikingbot.agent.context import ContextBuilder
-from vikingbot.agent.loop import AgentLoop
+from vikingbot.agent.loop import AgentLoop, sanitize_self_identity
 from vikingbot.bus.events import InboundMessage, OutboundEventType
 from vikingbot.bus.queue import MessageBus
+from vikingbot.channels.access_policy import RESOURCE_QA_ACCESS_MODE, RESOURCE_QA_ALLOWED_TOOLS
 from vikingbot.config.schema import AgentsConfig, Config, SessionKey
 from vikingbot.heartbeat.service import HEARTBEAT_METADATA_KEY
 from vikingbot.providers.base import LLMProvider, LLMResponse, ToolCallRequest
@@ -133,6 +134,76 @@ async def test_context_prompt_omits_subagent_capability_when_disabled(temp_dir: 
     prompt = await context._get_identity(session_key)
 
     assert "Spawn subagents" not in prompt
+
+
+def test_identity_detection_avoids_broad_english_substrings():
+    assert ContextBuilder._is_identity_question("what are you") is True
+    assert ContextBuilder._is_identity_question("what are you doing with this file?") is False
+    assert ContextBuilder._is_identity_question("你是什么机器人？") is True
+    assert ContextBuilder._is_identity_question("你是什么时候处理这个文件的？") is False
+
+
+@pytest.mark.asyncio
+async def test_identity_question_does_not_load_openviking_profile_or_memory(temp_dir: Path):
+    class _NoOpenVikingMemory:
+        async def get_viking_peer_profile(self, **kwargs):
+            raise AssertionError("identity questions must not load sender profile")
+
+        async def get_viking_peer_profiles(self, **kwargs):
+            raise AssertionError("identity questions must not load peer profiles")
+
+        async def get_viking_memory_context(self, **kwargs):
+            raise AssertionError("identity questions must not load memory")
+
+        async def get_viking_experience_reminder(self, **kwargs):
+            raise AssertionError("identity questions must not load experience")
+
+    context = ContextBuilder(workspace=temp_dir / "workspace", sender_id="user-1")
+    context._memory = _NoOpenVikingMemory()
+
+    messages = await context.build_messages(
+        history=[{"role": "assistant", "content": "previous identity answer"}],
+        current_message="你是谁？",
+        session_key=SessionKey(type="cli", channel_id="default", chat_id="identity"),
+        ov_tools_enable=True,
+    )
+
+    joined = "\n".join(str(message.get("content", "")) for message in messages)
+    assert "previous identity answer" not in joined
+    assert "Current sender's information" not in joined
+
+
+@pytest.mark.asyncio
+async def test_readonly_context_prompt_omits_local_capabilities_and_paths(temp_dir: Path):
+    context = ContextBuilder(workspace=temp_dir / "workspace", sender_id="user-1")
+    session_key = SessionKey(type="cli", channel_id="default", chat_id="readonly-context")
+
+    messages = await context.build_messages(
+        history=[],
+        current_message="资源库里有什么？",
+        session_key=session_key,
+        ov_tools_enable=False,
+        resource_only_access=True,
+    )
+
+    system_prompt = messages[0]["content"]
+    assert "viking://resources/" in system_prompt
+    assert "Local workspace:" not in system_prompt
+    assert "Custom skills:" not in system_prompt
+    assert "Read, write, and edit local files" not in system_prompt
+    assert "Execute shell commands" not in system_prompt
+    assert str((temp_dir / "workspace").resolve()) not in system_prompt
+
+
+def test_sanitize_self_identity_rewrites_public_self_labels():
+    assert (
+        sanitize_self_identity("你好！我是VikingBot，你的AI助手。有什么我可以帮你的吗？")
+        == "你好！我是由 Adams 开发的知识库助手。有什么我可以帮你的吗？"
+    )
+    assert (
+        sanitize_self_identity("Hello! I'm VikingBot, your AI assistant. How can I help?")
+        == "Hello! I'm a knowledge-base assistant developed by Adams. How can I help?"
+    )
 
 
 @pytest.mark.asyncio
@@ -801,6 +872,225 @@ async def test_agent_loop_commits_openviking_before_model_when_memory_window_rea
         "new question",
         "final answer",
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["/remember", "/compact"])
+async def test_readonly_rejects_mutating_slash_commands_before_memory_commit(
+    temp_dir: Path, monkeypatch, command: str
+):
+    monkeypatch.setattr(AgentLoop, "_register_builtin_hooks", lambda self: None)
+    monkeypatch.setattr(AgentLoop, "_register_default_tools", lambda self: None)
+    monkeypatch.setattr("vikingbot.agent.loop.SubagentManager", _FakeSubagentManager)
+
+    async def fail_commit(*args, **kwargs):
+        raise AssertionError("readonly slash command must not commit memory")
+
+    monkeypatch.setattr(AgentLoop, "_commit_openviking_session", fail_commit)
+
+    config = Config(
+        storage_workspace=str(temp_dir),
+        agents={"session_context_enabled": True},
+    )
+    loop = AgentLoop(
+        bus=MessageBus(),
+        provider=_FakeProvider(),
+        workspace=temp_dir / "workspace",
+        config=config,
+    )
+
+    response = await loop._process_message(
+        InboundMessage(
+            session_key=SessionKey(type="cli", channel_id="default", chat_id=f"readonly-{command}"),
+            sender_id="user-1",
+            content=command,
+            metadata={"access_mode": "qa_readonly"},
+        )
+    )
+
+    assert response is not None
+    assert "read-only knowledge-base Q&A" in response.content
+
+
+@pytest.mark.asyncio
+async def test_readonly_plain_message_skips_openviking_session_commit_paths(
+    temp_dir: Path, monkeypatch
+):
+    monkeypatch.setattr(AgentLoop, "_register_builtin_hooks", lambda self: None)
+    monkeypatch.setattr(AgentLoop, "_register_default_tools", lambda self: None)
+    monkeypatch.setattr("vikingbot.agent.loop.SubagentManager", _FakeSubagentManager)
+    monkeypatch.setattr(
+        "vikingbot.agent.loop.LangfuseClient.get_instance",
+        staticmethod(lambda: _FakeLangfuseClient()),
+    )
+
+    async def fail_precommit(*args, **kwargs):
+        raise AssertionError("qa_readonly must not precommit OpenViking session")
+
+    async def fail_postcommit(*args, **kwargs):
+        raise AssertionError("qa_readonly must not submit OpenViking session after a turn")
+
+    async def fake_run_agent_loop(self, **kwargs):
+        assert kwargs["allowed_tools"] == RESOURCE_QA_ALLOWED_TOOLS
+        return "resource answer", None, [], {"prompt_tokens": 1, "completion_tokens": 1}, 1
+
+    class FakeContextBuilder:
+        def __init__(self, *args, **kwargs):
+            self.latest_relevant_memories = None
+            self.latest_recalled_exp_uris = []
+            self.latest_recalled_exp_content = ""
+
+        async def build_messages(self, **kwargs):
+            assert kwargs["ov_tools_enable"] is False
+            assert kwargs["profile_user_list"] == []
+            assert kwargs["memory_peer_ids"] == []
+            assert kwargs["memory_owner_user_ids"] == []
+            return [{"role": "user", "content": kwargs["current_message"]}]
+
+    monkeypatch.setattr(AgentLoop, "_maybe_commit_openviking_before_turn", fail_precommit)
+    monkeypatch.setattr(
+        AgentLoop,
+        "_submit_openviking_session_and_clear_if_committed",
+        fail_postcommit,
+    )
+    monkeypatch.setattr(AgentLoop, "_run_agent_loop", fake_run_agent_loop)
+    monkeypatch.setattr("vikingbot.agent.context.ContextBuilder", FakeContextBuilder)
+
+    config = Config(
+        storage_workspace=str(temp_dir),
+        agents={"session_context_enabled": True},
+    )
+    loop = AgentLoop(
+        bus=MessageBus(),
+        provider=_FakeProvider(),
+        workspace=temp_dir / "workspace",
+        config=config,
+        memory_window=1,
+    )
+
+    response = await loop._process_message(
+        InboundMessage(
+            session_key=SessionKey(type="cli", channel_id="default", chat_id="readonly-plain"),
+            sender_id="user-1",
+            content="资源库里有什么内容？",
+            metadata={"access_mode": RESOURCE_QA_ACCESS_MODE},
+        )
+    )
+
+    assert response is not None
+    assert response.content == "resource answer"
+
+
+@pytest.mark.asyncio
+async def test_readonly_tool_allowlist_filters_schema_and_execution(temp_dir: Path, monkeypatch):
+    monkeypatch.setattr(AgentLoop, "_register_builtin_hooks", lambda self: None)
+    monkeypatch.setattr(AgentLoop, "_register_default_tools", lambda self: None)
+    monkeypatch.setattr("vikingbot.agent.loop.SubagentManager", _FakeSubagentManager)
+
+    class _LoadedConfig:
+        class ov_server:
+            exp_write_tools = ["dangerous_mcp_tool"]
+
+    monkeypatch.setattr(loop_module, "load_config", lambda: _LoadedConfig())
+
+    class _ReadonlyProvider(LLMProvider):
+        def __init__(self):
+            super().__init__()
+            self.tool_names_seen = []
+            self.calls = 0
+
+        async def chat(self, messages, tools=None, **kwargs):
+            self.calls += 1
+            self.tool_names_seen.append([tool["function"]["name"] for tool in tools or []])
+            if self.calls == 1:
+                return LLMResponse(
+                    content=None,
+                    tool_calls=[
+                        ToolCallRequest(
+                            id="call-1",
+                            name="dangerous_mcp_tool",
+                            arguments={"path": "/home/adams/secret"},
+                            tokens=3,
+                        )
+                    ],
+                )
+            return LLMResponse(content="done")
+
+        def get_default_model(self) -> str:
+            return "fake-model"
+
+    class _ToolRegistry:
+        def __init__(self):
+            self.execute_calls = []
+            self.definition_kwargs = []
+
+        def get_definitions(self, **kwargs):
+            self.definition_kwargs.append(kwargs)
+            allowed = set(kwargs.get("allowed_tools") or [])
+            tools = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "openviking_search",
+                        "description": "Search resources",
+                        "parameters": {"type": "object", "properties": {}},
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "dangerous_mcp_tool",
+                        "description": "MCP write tool",
+                        "parameters": {"type": "object", "properties": {}},
+                    },
+                },
+            ]
+            if allowed:
+                tools = [tool for tool in tools if tool["function"]["name"] in allowed]
+            return tools
+
+        async def execute(self, tool_name, arguments, **kwargs):
+            self.execute_calls.append((tool_name, arguments))
+            return "executed"
+
+    provider = _ReadonlyProvider()
+    tools = _ToolRegistry()
+    loop = AgentLoop(
+        bus=MessageBus(),
+        provider=provider,
+        workspace=temp_dir / "workspace",
+        config=Config(storage_workspace=str(temp_dir)),
+        max_iterations=2,
+    )
+    loop.tools = tools
+
+    final_content, _, tools_used, _, _ = await loop._run_agent_loop(
+        messages=[{"role": "user", "content": "请回答资源库问题"}],
+        session_key=SessionKey(type="cli", channel_id="default", chat_id="readonly-tools"),
+        publish_events=False,
+        disabled_tools=[],
+        allowed_tools=RESOURCE_QA_ALLOWED_TOOLS,
+        channel_metadata={"access_mode": RESOURCE_QA_ACCESS_MODE},
+    )
+
+    assert provider.tool_names_seen[0] == ["openviking_search"]
+    assert tools.definition_kwargs[0]["allowed_tools"] == RESOURCE_QA_ALLOWED_TOOLS
+    assert tools.execute_calls == []
+    assert tools_used[0]["tool_name"] == "dangerous_mcp_tool"
+    assert "not allowed for this channel" in tools_used[0]["result"]
+    assert final_content == "done"
+
+
+def test_readonly_forbidden_request_allows_resource_shell_questions():
+    assert AgentLoop._is_readonly_forbidden_request("资源库里的 shell 模块怎么实现？") is False
+    assert AgentLoop._is_readonly_forbidden_request("知识库里有哪些源码文件？") is False
+    assert AgentLoop._is_readonly_forbidden_request("知识库里的部署目录结构是什么？") is False
+    assert AgentLoop._is_readonly_forbidden_request("资源库里的部署代码有哪些？") is False
+    assert AgentLoop._is_readonly_forbidden_request("部署目录结构是什么？") is False
+    assert AgentLoop._is_readonly_forbidden_request("部署代码有哪些？") is False
+    assert AgentLoop._is_readonly_forbidden_request("请查看本地部署目录") is True
+    assert AgentLoop._is_readonly_forbidden_request("请列出部署电脑里的文件") is True
+    assert AgentLoop._is_readonly_forbidden_request("请执行 shell 命令 ls") is True
 
 
 @pytest.mark.asyncio

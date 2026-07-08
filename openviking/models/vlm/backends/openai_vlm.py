@@ -36,7 +36,7 @@ _REASONING_MODEL_PREFIXES = ("gpt-5", "o1", "o3", "o4")
 
 
 def _is_reasoning_model(model: Optional[str]) -> bool:
-    """OpenAI reasoning-model families reject `max_tokens` and non-default `temperature`.
+    """OpenAI-compatible reasoning models reject `max_tokens` and non-default `temperature`.
 
     They require `max_completion_tokens` and only accept `temperature=1` (server default).
     """

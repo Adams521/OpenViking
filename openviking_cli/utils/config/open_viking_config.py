@@ -113,6 +113,10 @@ class OpenVikingConfig(BaseModel):
         default=None,
         description="Deprecated and ignored. User is the only data-plane identity.",
     )
+    codex: Dict[str, Any] = Field(
+        default_factory=dict,
+        description="Codex memory-plugin tuning. Server ignores these client-side settings.",
+    )
 
     storage: StorageConfig = Field(
         default_factory=StorageConfig, description="Storage configuration"

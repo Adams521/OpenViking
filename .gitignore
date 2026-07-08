@@ -222,3 +222,8 @@ tests/integration/.tmp_*/
 
 # LoopX local control-plane state
 .loopx/
+
+# Local agent/workflow runtime state
+.agents/
+_bmad/
+bot/workspace/memory/HISTORY.md

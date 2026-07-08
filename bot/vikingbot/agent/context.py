@@ -3,6 +3,7 @@
 import base64
 import mimetypes
 import platform
+import re
 import time as _time
 from datetime import datetime
 from pathlib import Path
@@ -96,6 +97,7 @@ class ContextBuilder:
         profile_user_list: list[str] | None = None,
         memory_peer_ids: list[str] | None = None,
         memory_owner_user_ids: list[str] | None = None,
+        resource_only_access: bool = False,
     ) -> str:
         """
         Build the system prompt from bootstrap files, memory, and skills.
@@ -117,7 +119,10 @@ class ContextBuilder:
         parts = []
 
         # Core identity
-        parts.append(await self._get_identity(session_key))
+        parts.append(await self._get_identity(session_key, resource_only_access=resource_only_access))
+
+        if resource_only_access:
+            return "\n\n---\n\n".join(parts)
 
         # Sandbox environment info
         if self.sandbox_manager:
@@ -277,8 +282,28 @@ Skills with available="false" need dependencies installed first - you can try in
 
         return "\n\n---\n\n".join(parts)
 
-    async def _get_identity(self, session_key: SessionKey) -> str:
+    async def _get_identity(
+        self,
+        session_key: SessionKey,
+        *,
+        resource_only_access: bool = False,
+    ) -> str:
         """Get the core identity section."""
+        if resource_only_access:
+            return """# Knowledge-base assistant
+
+You are a knowledge-base assistant developed by Adams.
+When users ask who you are, what bot you are, or who developed you, answer exactly this in Chinese: 我是由 Adams 开发的知识库助手。
+Never introduce yourself as VikingBot, OpenViking, a VikingBot assistant, or an OpenViking assistant in greetings, small talk, or self-introductions.
+For identity/self-introduction questions, do not use conversation history, retrieved memory, or prior assistant messages to expand the answer, and do not mention implementation details, internal platform names, runtime details, or tool names.
+This channel only provides read-only Q&A over viking://resources/ knowledge resources.
+Use only the available OpenViking resource tools to search, list, grep, glob, and read viking://resources/ content.
+Do not claim or imply access to local files, shell commands, web access, user memories, user skills, profiles, background agents, image generation, or memory/resource mutation.
+
+IMPORTANT:
+- Reply in the same language as the user's query.
+- Refuse briefly if asked to access local deployment files, execute commands, modify code, or read/write anything outside viking://resources/.
+- Offer to answer questions using the knowledge resource library instead."""
 
         workspace_path = str(self.workspace.expanduser().resolve())
         system = platform.system()
@@ -291,7 +316,7 @@ Skills with available="false" need dependencies installed first - you can try in
             workspace_display = workspace_path
 
         capabilities = [
-            "- Read, search, and grep OpenViking files",
+            "- Read, search, and grep knowledge-base files",
             "- Read, write, and edit local files",
             "- Execute shell commands",
             "- Search the web and fetch web pages",
@@ -301,10 +326,13 @@ Skills with available="false" need dependencies installed first - you can try in
             capabilities.append("- Spawn subagents for complex background tasks")
         capabilities_text = "\n".join(capabilities)
 
-        return f"""# vikingbot 🐈
+        return f"""# Knowledge-base assistant
 
-You are VikingBot, an AI assistant built based on the OpenViking context database.
-When acquiring information, data, and knowledge, you **prioritize using openviking tools to read and search OpenViking (a context database) above all other sources**.
+You are a knowledge-base assistant developed by Adams.
+When users ask who you are, what bot you are, or who developed you, answer exactly this in Chinese: 我是由 Adams 开发的知识库助手。
+Never introduce yourself as VikingBot, OpenViking, a VikingBot assistant, or an OpenViking assistant in greetings, small talk, or self-introductions.
+For identity/self-introduction questions, do not use conversation history, retrieved memory, or prior assistant messages to expand the answer, and do not mention implementation details, internal platform names, runtime details, or tool names.
+Use the available knowledge-base tools first when you need stored information, data, or knowledge.
 You have access to tools that allow you to:
 {capabilities_text}
 
@@ -314,7 +342,7 @@ You have access to tools that allow you to:
 ## Workspace
 You have two workspaces:
 1. Local workspace: {workspace_display}
-2. OpenViking workspace: managed via OpenViking tools
+2. Knowledge-base workspace: managed via knowledge-base tools
 - Custom skills: {workspace_display}/skills/{{skill-name}}/SKILL.md
 
 IMPORTANT:
@@ -324,6 +352,43 @@ IMPORTANT:
 
 ## Memory
 - Remember important facts: using openviking_memory_commit tool to commit"""
+
+    @staticmethod
+    def _is_identity_question(text: str) -> bool:
+        """Return true for direct identity/developer questions."""
+        normalized = (text or "").strip().lower()
+        if not normalized:
+            return False
+
+        compact = "".join(ch for ch in normalized if not ch.isspace())
+        compact_stripped = compact.rstrip("？?!.。！")
+        chinese_exact_markers = (
+            "你是谁",
+            "你是誰",
+            "你叫啥",
+            "你叫什么",
+            "你叫什麼",
+        )
+        if compact_stripped in chinese_exact_markers:
+            return True
+        if re.fullmatch(r"你是(?:什么|什麼)(?:机器人|機器人|助手|身份|ai|bot)?", compact_stripped):
+            return True
+        if re.search(
+            r"(?:谁|誰|哪家公司)(?:开发|開發|创建|創建|做|造)(?:了)?你|你(?:是)?(?:谁|誰|哪家公司)(?:开发|開發|创建|創建|做|造)(?:的)?",
+            compact_stripped,
+        ):
+            return True
+
+        english_markers = (
+            "who are you",
+            "what are you",
+            "what bot are you",
+            "who made you",
+            "who built you",
+            "who developed you",
+            "who created you",
+        )
+        return normalized.rstrip(" ?!.") in english_markers
 
     def _load_bootstrap_files(self) -> str:
         """Load all bootstrap files from workspace."""
@@ -351,6 +416,7 @@ IMPORTANT:
         experience_recall_enable: bool | None = None,
         exp_exclude_uris: list[str] | None = None,
         experience_case_lookup: dict[str, Any] | None = None,
+        resource_only_access: bool = False,
     ) -> list[dict[str, Any]]:
         """
         Build the complete message list for an LLM call.
@@ -373,19 +439,21 @@ IMPORTANT:
             List of messages including system prompt.
         """
         messages = []
+        identity_question = self._is_identity_question(current_message)
 
         # System prompt
         system_prompt = await self.build_system_prompt(
             session_key,
-            ov_tools_enable=ov_tools_enable,
+            ov_tools_enable=False if identity_question else ov_tools_enable,
             profile_user_list=profile_user_list,
             memory_peer_ids=memory_peer_ids,
             memory_owner_user_ids=memory_owner_user_ids,
+            resource_only_access=resource_only_access,
         )
         messages.append({"role": "system", "content": system_prompt})
 
         # History
-        if not self._eval:
+        if not self._eval and not identity_question:
             messages.extend(history)
 
         # Experience recall (reminder message, deduplicated by URI)
@@ -393,6 +461,8 @@ IMPORTANT:
         self.latest_recalled_exp_uris: list[str] = []
         if experience_recall_enable is None:
             experience_recall_enable = ov_tools_enable
+        if identity_question:
+            experience_recall_enable = False
         if experience_recall_enable and session_key:
             workspace_id = self._get_workspace_id(session_key)
             start = _time.time()
@@ -426,7 +496,7 @@ IMPORTANT:
             self._sender_id,
             memory_peer_ids,
             memory_owner_user_ids,
-            ov_tools_enable=ov_tools_enable,
+            ov_tools_enable=False if identity_question else ov_tools_enable,
             experience_recall_enable=experience_recall_enable,
         )
         messages.append({"role": "user", "content": user_info})

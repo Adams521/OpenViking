@@ -11,6 +11,7 @@ from loguru import logger
 
 from vikingbot.bus.events import InboundMessage, OutboundMessage
 from vikingbot.bus.queue import MessageBus
+from vikingbot.channels.access_policy import apply_channel_access_policy
 from vikingbot.config.schema import BaseChannelConfig, SessionKey
 from vikingbot.utils import get_data_path
 
@@ -169,6 +170,12 @@ class BaseChannel(ABC):
             )
             return
 
+        merged_metadata = apply_channel_access_policy(
+            metadata,
+            disabled_tools=list(getattr(self.config, "disabled_tools", []) or []),
+            access_mode=getattr(self.config, "access_mode", None),
+        )
+
         msg = InboundMessage(
             session_key=SessionKey(
                 type=str(getattr(self.channel_type, "value", self.channel_type)),
@@ -180,7 +187,7 @@ class BaseChannel(ABC):
             need_reply=need_reply,
             content=content,
             media=media or [],
-            metadata=metadata or {},
+            metadata=merged_metadata,
         )
 
         await self.bus.publish_inbound(msg)

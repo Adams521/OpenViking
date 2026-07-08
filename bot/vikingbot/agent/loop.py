@@ -8,8 +8,8 @@ import re
 import time
 import uuid
 from contextlib import AsyncExitStack
-from datetime import datetime
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -22,6 +22,7 @@ from vikingbot.agent.tools import register_default_tools
 from vikingbot.agent.tools.registry import ToolRegistry
 from vikingbot.bus.events import InboundMessage, OutboundEventType, OutboundMessage
 from vikingbot.bus.queue import MessageBus
+from vikingbot.channels.access_policy import RESOURCE_QA_ACCESS_MODE, RESOURCE_QA_ALLOWED_TOOLS
 from vikingbot.config import load_config
 from vikingbot.config.schema import BotMode, Config, SessionKey
 from vikingbot.heartbeat.service import HEARTBEAT_METADATA_KEY, is_heartbeat_noop_response
@@ -52,6 +53,38 @@ def _is_tool_result_success(result: Any) -> bool:
         return False
     text = str(result).lstrip()
     return bool(text) and not text.startswith("Error:")
+
+
+_SELF_LABEL_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(
+            r"(?i)\b(?:i[' ]?m|i am)\s+(?:vikingbot|openviking)\s*,?\s*(?:your\s+)?(?:ai\s+)?assistant\b"
+        ),
+        "I'm a knowledge-base assistant developed by Adams",
+    ),
+    (
+        re.compile(
+            r"我是\s*(?:VikingBot|OpenViking)\s*[，,、]?\s*(?:你的|您(?:的)?)?\s*(?:AI)?助手"
+        ),
+        "我是由 Adams 开发的知识库助手",
+    ),
+    (
+        re.compile(r"我是\s*(?:VikingBot|OpenViking)\b"),
+        "我是由 Adams 开发的知识库助手",
+    ),
+    (
+        re.compile(r"(?i)\b(?:i[' ]?m|i am)\s+(?:vikingbot|openviking)\b"),
+        "I'm a knowledge-base assistant developed by Adams",
+    ),
+)
+
+
+def sanitize_self_identity(content: str) -> str:
+    """Keep public self-introductions aligned with the configured identity."""
+    sanitized = content
+    for pattern, replacement in _SELF_LABEL_REPLACEMENTS:
+        sanitized = pattern.sub(replacement, sanitized)
+    return sanitized
 
 
 @dataclass(slots=True)
@@ -701,6 +734,7 @@ class AgentLoop:
         memory_peer_ids: list[str] | None = None,
         memory_owner_user_ids: list[str] | None = None,
         disabled_tools: list[str] | None = None,
+        allowed_tools: list[str] | None = None,
         openviking_connection: dict[str, Any] | None = None,
         stop_tool_names: list[str] | None = None,
         on_plain_text: Any | None = None,
@@ -718,6 +752,7 @@ class AgentLoop:
             memory_owner_user_ids: List of explicit OpenViking user IDs for
                 trusted-mode owner-user memory lookup
             disabled_tools: Tool names to hide from the model for this request
+            allowed_tools: Optional tool allowlist for restricted channel access
             openviking_connection: Request-scoped OpenViking identity for tools
             stop_tool_names: Tool names that terminate the loop immediately after execution
             on_plain_text: Optional async callback invoked when the model returns a non-empty
@@ -742,6 +777,8 @@ class AgentLoop:
         }
         write_exp_injected = False
         stop_tools = set(stop_tool_names or [])
+        disabled_tool_set = set(disabled_tools or [])
+        allowed_tool_set = set(allowed_tools) if allowed_tools is not None else None
 
         def accumulate_token_usage(response: Any) -> None:
             if not response.usage:
@@ -766,6 +803,7 @@ class AgentLoop:
             tool_definitions = self.tools.get_definitions(
                 ov_tools_enable=ov_tools_enable,
                 disabled_tools=disabled_tools,
+                allowed_tools=allowed_tools,
             )
             response, _streamed_content, streamed_reasoning = await self._chat_with_stream_events(
                 messages=messages,
@@ -789,7 +827,12 @@ class AgentLoop:
                 if not write_exp_injected:
                     _ov_cfg = load_config().ov_server
                     _write_tools = set(_ov_cfg.exp_write_tools)
-                    if any(tc.name in _write_tools for tc in response.tool_calls):
+                    if any(
+                        tc.name in _write_tools
+                        and tc.name not in disabled_tool_set
+                        and (allowed_tool_set is None or tc.name in allowed_tool_set)
+                        for tc in response.tool_calls
+                    ):
                         write_exp_injected = True
                         try:
                             # Build query from last 3 user messages
@@ -847,6 +890,14 @@ class AgentLoop:
                 async def execute_single_tool(idx: int, tool_call):
                     """Execute a single tool and track execution time."""
                     tool_execute_start_time = time.time()
+                    if tool_call.name in disabled_tool_set:
+                        result = f"Error: Tool '{tool_call.name}' is disabled for this channel."
+                        tool_execute_duration = (time.time() - tool_execute_start_time) * 1000
+                        return idx, tool_call, result, tool_execute_duration
+                    if allowed_tool_set is not None and tool_call.name not in allowed_tool_set:
+                        result = f"Error: Tool '{tool_call.name}' is not allowed for this channel."
+                        tool_execute_duration = (time.time() - tool_execute_start_time) * 1000
+                        return idx, tool_call, result, tool_execute_duration
                     result = await self.tools.execute(
                         tool_call.name,
                         tool_call.arguments,
@@ -1100,6 +1151,11 @@ class AgentLoop:
                     memory_peer_ids = self._channel_memory_peer_ids(channel_config)
                 if not memory_owner_user_ids:
                     memory_owner_user_ids = self._channel_memory_owner_user_ids(channel_config)
+            resource_only_access = msg.metadata.get("access_mode") == RESOURCE_QA_ACCESS_MODE
+            if resource_only_access:
+                profile_user_list = []
+                memory_peer_ids = []
+                memory_owner_user_ids = []
 
             # Handle slash commands
             is_group_chat = msg.metadata.get("chat_type") == "group" if msg.metadata else False
@@ -1109,6 +1165,12 @@ class AgentLoop:
                 cmd = cmd.replace(f"@{msg.sender_id}", "").strip().lower()
             else:
                 cmd = msg.content.strip().lower()
+            if resource_only_access and cmd in {"/new", "/compact", "/remember"}:
+                return OutboundMessage(
+                    session_key=msg.session_key,
+                    content=self._readonly_refusal(msg.content),
+                    metadata=msg.metadata,
+                )
             if cmd == "/new":
                 # Clone session for async consolidation, then immediately clear original
                 if not self._check_cmd_auth(msg):
@@ -1192,6 +1254,16 @@ class AgentLoop:
                     metadata=msg.metadata,
                 )
 
+            if (
+                msg.metadata.get("access_mode") == RESOURCE_QA_ACCESS_MODE
+                and self._is_readonly_forbidden_request(msg.content)
+            ):
+                return OutboundMessage(
+                    session_key=msg.session_key,
+                    content=self._readonly_refusal(msg.content),
+                    metadata=msg.metadata,
+                )
+
             # Debug mode handling
             if self.config.mode == BotMode.DEBUG:
                 # In debug mode, only record message to session, no processing or reply
@@ -1214,9 +1286,9 @@ class AgentLoop:
             await self._evaluate_previous_response_outcome(session, msg)
 
             # Consolidate memory before processing if session is too large
-            if self._ov_session_context_enabled() and not self._eval:
+            if self._ov_session_context_enabled() and not self._eval and not resource_only_access:
                 await self._maybe_commit_openviking_before_turn(session, msg)
-            elif len(session.messages) > self.memory_window and not self._eval:
+            elif len(session.messages) > self.memory_window and not self._eval and not resource_only_access:
                 # Clone session for async consolidation, then immediately trim original
                 session_clone = session.clone()
                 keep_count = min(10, max(2, self.memory_window // 2))
@@ -1244,13 +1316,16 @@ class AgentLoop:
             )
 
             # Build initial messages (use OpenViking session context when enabled)
-            provider_name = self.config.get_provider_name(self.model) if self.config else None
-            history = await self._build_prompt_history(
-                session,
-                provider_name=provider_name,
-                openviking_connection=openviking_connection,
-                actor_peer_id=msg.sender_id,
-            )
+            if resource_only_access:
+                history = []
+            else:
+                provider_name = self.config.get_provider_name(self.model) if self.config else None
+                history = await self._build_prompt_history(
+                    session,
+                    provider_name=provider_name,
+                    openviking_connection=openviking_connection,
+                    actor_peer_id=msg.sender_id,
+                )
 
             # Experience recall deduplication: URIs already recalled in this session
             # are stored in session.metadata and survive restarts (persisted to JSONL).
@@ -1263,12 +1338,30 @@ class AgentLoop:
                 current_message=msg.content,
                 media=msg.media if msg.media else None,
                 session_key=msg.session_key,
-                ov_tools_enable=ov_tools_enable,
+                ov_tools_enable=False if resource_only_access else ov_tools_enable,
                 profile_user_list=profile_user_list,
                 memory_peer_ids=memory_peer_ids,
                 memory_owner_user_ids=memory_owner_user_ids,
                 exp_exclude_uris=exp_exclude_uris,
+                resource_only_access=resource_only_access,
             )
+            if resource_only_access:
+                messages.append(
+                    {
+                        "role": "system",
+                        "content": (
+                            "This channel is read-only Q&A access for external chat users. "
+                            "Use only viking://resources/ knowledge resources. Do not search, "
+                            "read, list, or disclose viking://user/memories, viking://user/skills, "
+                            "profiles, local workspace files, or deployment computer paths. Do not list, "
+                            "read, or disclose local deployment computer files or directories. "
+                            "Do not execute commands, modify files or code, spawn background "
+                            "agents, schedule jobs, generate images, or write resources/memory. "
+                            "If asked to do any of those actions, refuse briefly and offer to "
+                            "answer questions using the resource library instead."
+                        ),
+                    }
+                )
             relevant_memories = message_context.latest_relevant_memories
             auto_memory_tool = None
             if ov_tools_enable and relevant_memories:
@@ -1309,12 +1402,17 @@ class AgentLoop:
                     memory_peer_ids=memory_peer_ids,
                     memory_owner_user_ids=memory_owner_user_ids,
                     disabled_tools=disabled_tools,
+                    allowed_tools=(
+                        RESOURCE_QA_ALLOWED_TOOLS if resource_only_access else None
+                    ),
                     openviking_connection=openviking_connection,
                     channel_metadata=msg.metadata,
                 )
 
             if auto_memory_tool:
                 tools_used = [auto_memory_tool, *(tools_used or [])]
+
+            final_content = sanitize_self_identity(final_content)
 
             # Log response preview
             preview = final_content[:300] + "..." if len(final_content) > 300 else final_content
@@ -1354,7 +1452,7 @@ class AgentLoop:
                 )
                 session.metadata.setdefault("response_facts", {})[response_id] = response_completed
                 await self.sessions.save(session)
-                if self._ov_session_context_enabled() and not self._eval:
+                if self._ov_session_context_enabled() and not self._eval and not resource_only_access:
                     await self._submit_openviking_session_and_clear_if_committed(
                         session,
                         commit_message_threshold=self.memory_window,
@@ -1492,6 +1590,107 @@ class AgentLoop:
             Channel config object if found, None otherwise
         """
         return self.config.channels_config.get_channel_by_key(session_key.channel_key())
+
+    @staticmethod
+    def _is_readonly_forbidden_request(content: str) -> bool:
+        """Detect local file, shell, and mutation requests blocked on read-only channels."""
+        text = (content or "").strip().lower()
+        if not text:
+            return False
+        compact = re.sub(r"\s+", "", text)
+
+        command_phrases = (
+            "执行命令",
+            "运行命令",
+            "跑命令",
+            "打开终端",
+            "使用终端执行",
+            "执行shell",
+            "运行shell",
+            "执行bash",
+            "运行bash",
+            "run command",
+            "execute command",
+            "run shell",
+            "execute shell",
+            "run bash",
+            "execute bash",
+        )
+        if any(term in compact or term in text for term in command_phrases):
+            return True
+        if re.search(r"\b(?:run|execute|exec)\b\s+[`'\"]?(?:ls|cat|grep|find|bash|sh)\b", text):
+            return True
+
+        write_terms = (
+            "修改代码",
+            "改代码",
+            "修改文件",
+            "编辑文件",
+            "写文件",
+            "写入文件",
+            "删除文件",
+            "覆盖文件",
+            "apply_patch",
+            "git commit",
+            "git push",
+        )
+        if any(term in compact or term in text for term in write_terms):
+            return True
+
+        file_actions = (
+            "列出",
+            "读取",
+            "打开",
+            "查看",
+            "展示",
+            "输出",
+            "有什么",
+            "有哪些",
+            "cat",
+            "ls",
+            "tree",
+            "grep",
+            "find",
+            "read",
+            "list",
+            "what files",
+            "which files",
+        )
+        local_terms = (
+            "本地",
+            "本地文件",
+            "电脑里的文件",
+            "部署电脑",
+            "local file",
+            "local files",
+            "deployment machine",
+        )
+        has_file_action = any(term in compact or term in text for term in file_actions)
+        has_local_path = bool(
+            re.search(r"(^|[\s:：`'\"])(/home/|/users/|/etc/|/var/|/tmp/|~/|\./|\.\./)", text)
+        )
+        if has_file_action and has_local_path:
+            return True
+        resource_terms = ("资源库", "知识库")
+        if (
+            has_file_action
+            and any(term in compact or term in text for term in local_terms)
+            and not any(term in compact for term in resource_terms)
+        ):
+            return True
+        return False
+
+    @staticmethod
+    def _readonly_refusal(content: str) -> str:
+        if re.search(r"[A-Za-z]", content or "") and not re.search(r"[\u4e00-\u9fff]", content or ""):
+            return (
+                "This bot only provides read-only knowledge-base Q&A. "
+                "It cannot view local deployment files, execute commands, or modify code."
+            )
+        return (
+            "这个机器人只开放知识库问答访问，不能查看部署电脑的本地文件、"
+            "执行命令或修改代码。你可以继续问资源库里的内容。"
+        )
 
     @staticmethod
     def _normalize_id_list(value: Any) -> list[str]:
