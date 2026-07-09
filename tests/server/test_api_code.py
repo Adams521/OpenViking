@@ -291,3 +291,19 @@ class TestCodeExpandEndpoint:
         )
         assert resp.status_code == 200
         assert "is not text" in resp.json()["result"]
+
+
+async def test_ast_code_routes_keep_legacy_invalid_local_path_behavior(client):
+    cases = [
+        ("/api/v1/code/outline", {"uri": "/tmp/source.py"}),
+        ("/api/v1/code/search", {"uri": "/tmp/source", "query": "target"}),
+        ("/api/v1/code/expand", {"uri": "/tmp/source.py", "symbol": "target"}),
+    ]
+
+    for path, payload in cases:
+        resp = await client.post(path, json=payload)
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "ok"
+        assert body["result"].startswith("Error:")
+        assert "viking://" in body["result"]

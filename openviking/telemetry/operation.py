@@ -153,6 +153,27 @@ class TelemetrySummaryBuilder:
         return summary
 
     @classmethod
+    def _build_code_intelligence_summary(cls, counters: Dict[str, float]) -> Dict[str, Dict[str, int]]:
+        """Build low-cardinality Code Intelligence operational counters."""
+        summary: Dict[str, Dict[str, int]] = {}
+        prefix = "code_intelligence."
+        allowed_groups = {"events", "statuses", "reasons", "operations", "providers"}
+        for key in sorted(counters):
+            if not key.startswith(prefix):
+                continue
+            parts = key.split(".")
+            if len(parts) != 3:
+                continue
+            _, group, label = parts
+            if group not in allowed_groups:
+                continue
+            value = cls._i(counters.get(key), 0)
+            if value <= 0:
+                continue
+            summary.setdefault(group, {})[label] = value
+        return summary
+
+    @classmethod
     def build(
         cls,
         *,
@@ -173,6 +194,7 @@ class TelemetrySummaryBuilder:
         embedding_total_tokens = cls._i(counters.get("tokens.embedding.total"), 0)
         rerank_total_tokens = cls._i(counters.get("tokens.rerank.total"), 0)
         stage_token_summary = cls._build_stage_token_summary(counters)
+        code_intelligence_summary = cls._build_code_intelligence_summary(counters)
         vector_candidates_scored = cls._i(counters.get("vector.scored"), 0)
         vectors_scanned = gauges.get("vector.scanned")
         if vectors_scanned is None:
@@ -181,7 +203,7 @@ class TelemetrySummaryBuilder:
         memories_extracted = gauges.get("memory.extracted")
         if memories_extracted is None and counters.get("memory.extracted") is not None:
             memories_extracted = cls._i(counters.get("memory.extracted"), 0)
-        summary = {
+        summary: Dict[str, Any] = {
             "operation": operation,
             "status": status,
             "duration_ms": round(float(duration_ms), 3),
@@ -291,7 +313,7 @@ class TelemetrySummaryBuilder:
             }
 
         if cls._has_metric_prefix("search", counters, gauges):
-            search_summary = {
+            search_summary: Dict[str, Any] = {
                 public_key: {
                     "duration_ms": cls._f(gauges.get(metric_key), 0.0),
                 }
@@ -301,6 +323,9 @@ class TelemetrySummaryBuilder:
             if typed_queries_count is not None:
                 search_summary["typed_queries_count"] = cls._i(typed_queries_count, 0)
             summary["search"] = search_summary
+
+        if code_intelligence_summary:
+            summary["code_intelligence"] = code_intelligence_summary
 
         if error_stage or error_code or error_message:
             summary["errors"] = {
@@ -317,6 +342,7 @@ class TelemetrySummaryBuilder:
             "memory",
             "resource",
             "search",
+            "code_intelligence",
             "errors",
         ):
             if key not in summary:

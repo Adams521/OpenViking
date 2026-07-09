@@ -9,6 +9,7 @@ import pytest
 from openviking_cli.client.http import AsyncHTTPClient
 from openviking_cli.retrieve.types import ContextType
 from openviking_cli.utils.config import OPENVIKING_CLI_CONFIG_ENV
+from openviking_cli.utils.config.ovcli_config import load_ovcli_config
 
 
 class FakeSearchHTTP:
@@ -57,6 +58,29 @@ def test_async_http_client_loads_missing_fields_from_ovcli_config(tmp_path, monk
     assert client._actor_peer_id == "config-actor"
     assert client._timeout == 12.5
     assert client._profile_enabled is True
+
+
+def test_async_http_client_accepts_rust_ovcli_display_fields(tmp_path, monkeypatch):
+    config_path = tmp_path / "ovcli.conf"
+    config_path.write_text(
+        json.dumps(
+            {
+                "url": "http://config-host:1933",
+                "output": "json",
+                "show_progress": False,
+                "verbose": False,
+            }
+        )
+    )
+    monkeypatch.setenv(OPENVIKING_CLI_CONFIG_ENV, str(config_path))
+
+    config = load_ovcli_config()
+
+    assert config is not None
+    assert config.url == "http://config-host:1933"
+    assert config.output == "json"
+    assert config.show_progress is False
+    assert config.verbose is False
 
 
 def test_async_http_client_explicit_values_override_ovcli_config(tmp_path, monkeypatch):

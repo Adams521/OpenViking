@@ -128,6 +128,26 @@ def _build_queue_payload_for_account(account_id: str) -> dict:
     return {"data": json.dumps(msg.to_dict())}
 
 
+def test_embedding_handler_truncates_oversized_vector_db_payload():
+    payload = {
+        "id": "id-1",
+        "uri": "viking://resources/large.cpp",
+        "account_id": "default",
+        "abstract": "a" * 90_000,
+        "content": "b" * 90_000,
+        "vector": [0.1, 0.2],
+    }
+
+    prepared = TextEmbeddingHandler._prepare_vector_db_payload(payload)
+
+    assert prepared["uri"] == payload["uri"]
+    assert prepared["vector"] == payload["vector"]
+    scalar_fields = {key: value for key, value in prepared.items() if key != "vector"}
+    assert len(json.dumps(scalar_fields).encode()) <= 60_000
+    assert "openviking.vector_index_truncated" in prepared["abstract"]
+    assert "openviking.vector_index_truncated" in prepared["content"]
+
+
 def test_embedding_handler_builds_circuit_breaker_from_config(monkeypatch):
     class _DummyVikingDB:
         is_closing = False

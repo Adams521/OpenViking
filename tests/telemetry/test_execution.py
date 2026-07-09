@@ -141,6 +141,86 @@ def test_operation_telemetry_summary_includes_search_breakdown():
     }
 
 
+def test_operation_telemetry_summary_includes_code_intelligence_counters():
+    from openviking.codeint.observability import record_code_intelligence_telemetry_event
+    from openviking.telemetry.context import bind_telemetry
+    from openviking.telemetry.operation import OperationTelemetry
+
+    telemetry = OperationTelemetry(operation="code_intelligence.query", enabled=True)
+
+    with bind_telemetry(telemetry):
+        record_code_intelligence_telemetry_event(
+            event="code_intelligence_query_fallback",
+            status="ready",
+            reason="provider_query_failed",
+            operation="callers",
+            provider="codegraph",
+        )
+        record_code_intelligence_telemetry_event(
+            event="code_index_build_failed",
+            status="failed",
+            reason=None,
+            operation=None,
+            provider="codegraph",
+        )
+
+    summary = telemetry.finish().summary
+
+    assert summary["code_intelligence"] == {
+        "events": {
+            "code_index_build_failed": 1,
+            "code_intelligence_query_fallback": 1,
+        },
+        "statuses": {
+            "failed": 1,
+            "ready": 1,
+        },
+        "reasons": {
+            "provider_query_failed": 1,
+        },
+        "operations": {
+            "callers": 1,
+        },
+        "providers": {
+            "codegraph": 2,
+        },
+    }
+    dumped = str(summary)
+    for forbidden in (
+        "viking://resources",
+        "/home/",
+        "/tmp/openviking-upload",
+        "/var/lib/openviking",
+        ".codegraph",
+        "metadata.json",
+        "build.lock",
+        "Traceback",
+        "stdout",
+        "stderr",
+        "provider_query_failed summary",
+    ):
+        assert forbidden not in dumped
+
+
+def test_code_intelligence_telemetry_event_noops_when_telemetry_disabled():
+    from openviking.codeint.observability import record_code_intelligence_telemetry_event
+    from openviking.telemetry.context import bind_telemetry
+    from openviking.telemetry.operation import OperationTelemetry
+
+    telemetry = OperationTelemetry(operation="code_intelligence.query", enabled=False)
+
+    with bind_telemetry(telemetry):
+        record_code_intelligence_telemetry_event(
+            event="code_intelligence_query_fallback",
+            status="failed",
+            reason="code_index_failed",
+            operation="definition",
+            provider="codegraph",
+        )
+
+    assert telemetry.finish() is None
+
+
 def test_operation_telemetry_summary_omits_zero_valued_fields():
     from openviking.telemetry.operation import OperationTelemetry
 

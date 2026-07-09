@@ -1,0 +1,1 @@
+\u001b[31mCodegraph failed while opening the index\u001b[0m

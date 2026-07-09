@@ -36,6 +36,8 @@ class OVCLIConfig:
     extra_headers: dict[str, str]
     upload_mode: Optional[str]
     output: Optional[str]
+    show_progress: bool
+    verbose: bool
 
 
 def _resolve_ovcli_config_path() -> Optional[Path]:
@@ -119,6 +121,8 @@ def load_ovcli_config(config_path: Optional[str] = None) -> Optional[OVCLIConfig
             "extra_headers",
             "extra_header",
             "output",
+            "show_progress",
+            "verbose",
             "root_api_key",
         }
         unknown_keys = sorted(set(data) - allowed_keys)
@@ -145,6 +149,10 @@ def load_ovcli_config(config_path: Optional[str] = None) -> Optional[OVCLIConfig
 
         timeout = _optional_float(data.get("timeout"), path="ovcli.timeout")
         profile = _optional_bool(data.get("profile"), path="ovcli.profile")
+        show_progress = _optional_bool(
+            data.get("show_progress"), path="ovcli.show_progress"
+        )
+        verbose = _optional_bool(data.get("verbose"), path="ovcli.verbose")
 
         return OVCLIConfig(
             url=_optional_string(data.get("url"), path="ovcli.url"),
@@ -158,6 +166,8 @@ def load_ovcli_config(config_path: Optional[str] = None) -> Optional[OVCLIConfig
             extra_headers=_parse_extra_headers(extra_headers_value, path="ovcli.extra_headers"),
             upload_mode=upload_mode,
             output=_optional_string(data.get("output"), path="ovcli.output"),
+            show_progress=False if show_progress is None else show_progress,
+            verbose=False if verbose is None else verbose,
         )
     except ValueError as exc:
         raise ValueError(f"Invalid CLI config in {path}: {exc}") from exc

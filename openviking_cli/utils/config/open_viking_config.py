@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
+from openviking.codeint.models import CodeIntelligenceConfig
 from openviking_cli.session.user_id import UserIdentifier
 
 from .config_loader import resolve_config_path
@@ -116,6 +117,10 @@ class OpenVikingConfig(BaseModel):
     codex: Dict[str, Any] = Field(
         default_factory=dict,
         description="Codex memory-plugin tuning. Server ignores these client-side settings.",
+    )
+    code_intelligence: CodeIntelligenceConfig = Field(
+        default_factory=CodeIntelligenceConfig,
+        description="Provider-neutral code intelligence configuration.",
     )
 
     storage: StorageConfig = Field(

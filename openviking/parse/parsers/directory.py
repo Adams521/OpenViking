@@ -28,6 +28,7 @@ from openviking.parse.base import (
 )
 from openviking.parse.image_rewrite import IMAGE_MAPPINGS_FILENAME
 from openviking.parse.parsers.base_parser import BaseParser
+from openviking.parse.parsers.constants import CODE_EXTENSIONS
 from openviking.parse.parsers.media.constants import MEDIA_EXTENSIONS
 from openviking.storage.viking_fs import LS_ALL_NODES
 from openviking_cli.utils.logger import get_logger
@@ -142,6 +143,9 @@ class DirectoryParser(BaseParser):
                     preserve_structure = True
             processable_files = scan_result.all_processable_files()
             warnings.extend(scan_result.warnings)
+            has_code_files = any(
+                Path(cf.path).suffix.lower() in CODE_EXTENSIONS for cf in processable_files
+            )
 
             viking_fs = self._get_viking_fs()
             temp_uri = self._create_temp_uri()
@@ -261,6 +265,8 @@ class DirectoryParser(BaseParser):
             result.meta["failed_files"] = failed_files
             result.meta["unsupported_files"] = unsupported_files
             result.meta["skipped_files"] = skipped_files
+            if has_code_files:
+                result.meta["code_index_supported"] = True
 
             return result
 

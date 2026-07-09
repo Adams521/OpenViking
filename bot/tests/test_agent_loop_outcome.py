@@ -31,6 +31,33 @@ class _FakeSubagentManager:
         self.kwargs = kwargs
 
 
+class _DummyTool:
+    def __init__(self, name):
+        self._name = name
+
+    @property
+    def name(self):
+        return self._name
+
+    @property
+    def description(self):
+        return "dummy"
+
+    @property
+    def parameters(self):
+        return {"type": "object", "properties": {}}
+
+    def to_schema(self):
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.parameters,
+            },
+        }
+
+
 class _RecordingProvider(LLMProvider):
     def __init__(self):
         super().__init__()
@@ -113,6 +140,10 @@ def test_agent_loop_omits_spawn_tool_when_subagents_disabled(temp_dir: Path, mon
     provider = _RecordingProvider()
     config = Config(storage_workspace=str(temp_dir), agents={"subagent_enabled": False})
     monkeypatch.setattr("vikingbot.agent.tools.factory.load_config", lambda: config)
+    monkeypatch.setattr(
+        "vikingbot.agent.tools.factory.WebSearchTool",
+        lambda *args, **kwargs: _DummyTool("web_search"),
+    )
 
     loop = AgentLoop(
         bus=bus,
@@ -982,6 +1013,107 @@ async def test_readonly_plain_message_skips_openviking_session_commit_paths(
 
 
 @pytest.mark.asyncio
+async def test_readonly_plain_message_keeps_short_local_followup_history(
+    temp_dir: Path, monkeypatch
+):
+    monkeypatch.setattr(AgentLoop, "_register_builtin_hooks", lambda self: None)
+    monkeypatch.setattr(AgentLoop, "_register_default_tools", lambda self: None)
+    monkeypatch.setattr("vikingbot.agent.loop.SubagentManager", _FakeSubagentManager)
+    monkeypatch.setattr(
+        "vikingbot.agent.loop.LangfuseClient.get_instance",
+        staticmethod(lambda: _FakeLangfuseClient()),
+    )
+
+    async def fail_precommit(*args, **kwargs):
+        raise AssertionError("qa_readonly must not precommit OpenViking session")
+
+    async def fail_postcommit(*args, **kwargs):
+        raise AssertionError("qa_readonly must not submit OpenViking session after a turn")
+
+    captured = {}
+    expected_history = [
+        {"role": "user", "content": "road hazard animal逻辑大概是怎样的"},
+        {"role": "assistant", "content": "I found road hazard resources."},
+    ]
+
+    async def fake_run_agent_loop(self, **kwargs):
+        captured["messages"] = kwargs["messages"]
+        assert kwargs["allowed_tools"] == RESOURCE_QA_ALLOWED_TOOLS
+        contents = [message.get("content") for message in kwargs["messages"]]
+        assert "road hazard animal逻辑大概是怎样的" in contents
+        assert "I found road hazard resources." in contents
+        return "好的，后续用中文回答。", None, [], {"prompt_tokens": 1, "completion_tokens": 1}, 1
+
+    class FakeContextBuilder:
+        def __init__(self, *args, **kwargs):
+            self.latest_relevant_memories = None
+            self.latest_recalled_exp_uris = []
+            self.latest_recalled_exp_content = ""
+
+        async def build_messages(self, **kwargs):
+            assert kwargs["history"] == expected_history
+            assert kwargs["ov_tools_enable"] is False
+            assert kwargs["profile_user_list"] == []
+            assert kwargs["memory_peer_ids"] == []
+            assert kwargs["memory_owner_user_ids"] == []
+            return [
+                {"role": "system", "content": "readonly identity"},
+                *kwargs["history"],
+                {"role": "user", "content": kwargs["current_message"]},
+            ]
+
+    monkeypatch.setattr(AgentLoop, "_maybe_commit_openviking_before_turn", fail_precommit)
+    monkeypatch.setattr(
+        AgentLoop,
+        "_submit_openviking_session_and_clear_if_committed",
+        fail_postcommit,
+    )
+    monkeypatch.setattr(AgentLoop, "_run_agent_loop", fake_run_agent_loop)
+    monkeypatch.setattr("vikingbot.agent.context.ContextBuilder", FakeContextBuilder)
+
+    config = Config(
+        storage_workspace=str(temp_dir),
+        agents={"session_context_enabled": True},
+    )
+    loop = AgentLoop(
+        bus=MessageBus(),
+        provider=_FakeProvider(),
+        workspace=temp_dir / "workspace",
+        config=config,
+        memory_window=1,
+    )
+
+    session_key = SessionKey(type="cli", channel_id="default", chat_id="readonly-followup")
+    session = loop.sessions.get_or_create(session_key, skip_heartbeat=True)
+    session.add_message(
+        "user",
+        "road hazard animal逻辑大概是怎样的",
+        sender_id="user-1",
+        timestamp="2026-07-09T10:00:00",
+    )
+    session.add_message(
+        "assistant",
+        "I found road hazard resources.",
+        sender_id="user-1",
+        timestamp="2026-07-09T10:00:05",
+    )
+    await loop.sessions.save(session)
+
+    response = await loop._process_message(
+        InboundMessage(
+            session_key=session_key,
+            sender_id="user-1",
+            content="用中文回答我",
+            metadata={"access_mode": RESOURCE_QA_ACCESS_MODE},
+        )
+    )
+
+    assert response is not None
+    assert response.content == "好的，后续用中文回答。"
+    assert captured["messages"][-1]["content"].startswith("## Query routing guidance")
+
+
+@pytest.mark.asyncio
 async def test_readonly_tool_allowlist_filters_schema_and_execution(temp_dir: Path, monkeypatch):
     monkeypatch.setattr(AgentLoop, "_register_builtin_hooks", lambda self: None)
     monkeypatch.setattr(AgentLoop, "_register_default_tools", lambda self: None)
@@ -1011,6 +1143,15 @@ async def test_readonly_tool_allowlist_filters_schema_and_execution(temp_dir: Pa
                             name="dangerous_mcp_tool",
                             arguments={"path": "/home/adams/secret"},
                             tokens=3,
+                        ),
+                        ToolCallRequest(
+                            id="call-2",
+                            name="openviking_code_symbols",
+                            arguments={
+                                "resource_uri": "viking://resources/repo",
+                                "query": "Router",
+                            },
+                            tokens=4,
                         )
                     ],
                 )
@@ -1033,6 +1174,14 @@ async def test_readonly_tool_allowlist_filters_schema_and_execution(temp_dir: Pa
                     "function": {
                         "name": "openviking_search",
                         "description": "Search resources",
+                        "parameters": {"type": "object", "properties": {}},
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "openviking_code_symbols",
+                        "description": "Search code symbols",
                         "parameters": {"type": "object", "properties": {}},
                     },
                 },
@@ -1073,11 +1222,17 @@ async def test_readonly_tool_allowlist_filters_schema_and_execution(temp_dir: Pa
         channel_metadata={"access_mode": RESOURCE_QA_ACCESS_MODE},
     )
 
-    assert provider.tool_names_seen[0] == ["openviking_search"]
+    assert provider.tool_names_seen[0] == ["openviking_search", "openviking_code_symbols"]
     assert tools.definition_kwargs[0]["allowed_tools"] == RESOURCE_QA_ALLOWED_TOOLS
-    assert tools.execute_calls == []
+    assert tools.execute_calls == [
+        (
+            "openviking_code_symbols",
+            {"resource_uri": "viking://resources/repo", "query": "Router"},
+        )
+    ]
     assert tools_used[0]["tool_name"] == "dangerous_mcp_tool"
     assert "not allowed for this channel" in tools_used[0]["result"]
+    assert tools_used[1]["tool_name"] == "openviking_code_symbols"
     assert final_content == "done"
 
 

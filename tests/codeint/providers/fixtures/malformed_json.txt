@@ -1,0 +1,1 @@
+{ this is not valid JSON even though the command exited zero

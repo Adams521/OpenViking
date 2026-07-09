@@ -1,0 +1,9 @@
+{
+  "provider": "codegraph",
+  "version": "1.2.0",
+  "schemaVersion": "24",
+  "capabilities": ["status", "symbols", "definition", "callers", "callees", "impact"],
+  "initialized": true,
+  "projectPath": "workspace",
+  "indexPath": ".codegraph"
+}

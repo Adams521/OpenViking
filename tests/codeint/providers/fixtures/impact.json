@@ -1,0 +1,41 @@
+{
+  "symbol": {
+    "kind": "class",
+    "name": "CodegraphProvider",
+    "qualifiedName": "openviking.codeint.providers.codegraph.CodegraphProvider",
+    "filePath": "{workspace}/openviking/codeint/providers/codegraph.py",
+    "language": "python",
+    "lineStart": 71,
+    "lineEnd": 267
+  },
+  "depth": 2,
+  "nodeCount": 3,
+  "edgeCount": 2,
+  "affected": [
+    {
+      "node": {
+        "kind": "class",
+        "name": "CodegraphProvider",
+        "qualifiedName": "openviking.codeint.providers.codegraph.CodegraphProvider",
+        "filePath": "{workspace}/openviking/codeint/providers/codegraph.py",
+        "language": "python",
+        "lineStart": 71,
+        "lineEnd": 267
+      }
+    },
+    {
+      "node": {
+        "kind": "function",
+        "name": "test_provider_package_exports_only_stable_boundary_names",
+        "qualifiedName": "tests.codeint.test_provider_codegraph.test_provider_package_exports_only_stable_boundary_names",
+        "filePath": "{workspace}/tests/codeint/test_provider_codegraph.py",
+        "language": "python",
+        "lineStart": 370,
+        "lineEnd": 376
+      }
+    }
+  ],
+  "debug": {
+    "stderr": "Traceback: /home/adams/.openviking/code_indexes/acct/res/active/workspace/.codegraph"
+  }
+}

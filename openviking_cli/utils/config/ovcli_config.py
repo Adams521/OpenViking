@@ -33,6 +33,9 @@ class OVCLIConfig(BaseModel):
     actor_peer_id: Optional[str] = None
     agent_id: Optional[str] = None
     timeout: float = 60.0
+    output: str = "table"
+    show_progress: bool = False
+    verbose: bool = False
     profile: bool = False
     echo_command: Optional[bool] = None
     upload: Optional[OVCLIUploadConfig] = None

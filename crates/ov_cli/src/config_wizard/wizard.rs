@@ -28,8 +28,7 @@ use super::store::{
     ApiKeyRole, ConfigDraft, ConfigEntry, ConfigKind, ConfigStore, IdentityField,
     OPENVIKING_SERVICE_URL, build_config, custom_allows_empty_api_key, normalize_custom_url,
     validate_candidate_config, validate_candidate_config_with_role, validate_config,
-    validate_config_name, validate_identity_value, validation_error_copy,
-    validation_error_copy_zh,
+    validate_config_name, validate_identity_value, validation_error_copy, validation_error_copy_zh,
 };
 
 const OPENVIKING_SERVICE_API_KEY_URL: &str =

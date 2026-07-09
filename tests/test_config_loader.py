@@ -186,6 +186,55 @@ def test_openviking_config_rejects_unknown_memory_field(monkeypatch):
     OpenVikingConfigSingleton.reset_instance()
 
 
+def test_openviking_config_parses_code_intelligence(monkeypatch):
+    monkeypatch.setenv(OPENVIKING_CONFIG_ENV, "/tmp/codex-no-config.json")
+
+    from openviking.codeint.models import CodeIntelligenceProviderName
+    from openviking_cli.utils.config.open_viking_config import (
+        OpenVikingConfig,
+        OpenVikingConfigSingleton,
+    )
+
+    config = OpenVikingConfig.from_dict(
+        {
+            "code_intelligence": {
+                "enabled": True,
+                "provider": "codegraph",
+                "build_on_add_resource": False,
+                "wait": False,
+            }
+        }
+    )
+
+    assert config.code_intelligence.enabled is True
+    assert config.code_intelligence.provider is CodeIntelligenceProviderName.CODEGRAPH
+    assert config.code_intelligence.build_on_add_resource is False
+    assert config.code_intelligence.wait is False
+
+    OpenVikingConfigSingleton.reset_instance()
+
+
+def test_openviking_config_rejects_invalid_code_intelligence(monkeypatch):
+    monkeypatch.setenv(OPENVIKING_CONFIG_ENV, "/tmp/codex-no-config.json")
+
+    from openviking_cli.utils.config.open_viking_config import (
+        OpenVikingConfig,
+        OpenVikingConfigSingleton,
+    )
+
+    with pytest.raises(ValueError, match="code_intelligence"):
+        OpenVikingConfig.from_dict(
+            {"code_intelligence": {"enabled": True, "provider": "other"}}
+        )
+
+    with pytest.raises(ValueError, match="unknown"):
+        OpenVikingConfig.from_dict(
+            {"code_intelligence": {"enabled": True, "unknown": True}}
+        )
+
+    OpenVikingConfigSingleton.reset_instance()
+
+
 def test_openviking_config_ignores_deprecated_memory_version(monkeypatch):
     monkeypatch.setenv(OPENVIKING_CONFIG_ENV, "/tmp/codex-no-config.json")
 

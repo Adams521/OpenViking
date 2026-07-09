@@ -1,0 +1,31 @@
+[
+  {
+    "node": {
+      "kind": "class",
+      "name": "CodegraphProvider",
+      "qualifiedName": "openviking.codeint.providers.codegraph.CodegraphProvider",
+      "filePath": "{workspace}/openviking/codeint/providers/codegraph.py",
+      "language": "python",
+      "lineStart": 71,
+      "lineEnd": 267,
+      "columnStart": 1,
+      "columnEnd": 1,
+      "rawProviderMetadata": {
+        "stderr": "Traceback: /home/adams/.openviking/code_indexes/acct/res/active/workspace/.codegraph"
+      }
+    },
+    "score": 0.98
+  },
+  {
+    "node": {
+      "kind": "protocol",
+      "name": "CodeIntelligenceProvider",
+      "qualifiedName": "openviking.codeint.providers.base.CodeIntelligenceProvider",
+      "filePath": "{workspace}/openviking/codeint/providers/base.py",
+      "language": "python",
+      "lineStart": 58,
+      "lineEnd": 65
+    },
+    "score": 0.71
+  }
+]

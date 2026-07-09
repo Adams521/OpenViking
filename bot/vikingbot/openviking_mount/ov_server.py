@@ -848,6 +848,43 @@ class VikingClient:
             if should_close:
                 await client.close()
 
+    async def _code_intelligence_post(self, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        http = getattr(self.client, "_http", None)
+        if http is None:
+            raise RuntimeError("code intelligence HTTP client unavailable")
+        compact = getattr(self.client, "_compact_request_body", None)
+        if callable(compact):
+            payload = compact(payload)
+        response = await http.post(path, json=payload)
+        handler = getattr(self.client, "_handle_response", None)
+        if callable(handler):
+            return handler(response)
+        data = response.json()
+        if hasattr(response, "raise_for_status"):
+            response.raise_for_status()
+        result = data.get("result") if isinstance(data, dict) else None
+        return result if isinstance(result, dict) else {}
+
+    async def code_intelligence_status(self, resource_uri: str) -> Dict[str, Any]:
+        """Call the stable Code Intelligence HTTP status endpoint."""
+        return await self._code_intelligence_post(
+            "/api/v1/code-intelligence/status",
+            {"resource_uri": resource_uri},
+        )
+
+    async def code_intelligence_operation(
+        self,
+        operation: str,
+        payload: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Call a stable Code Intelligence HTTP operation endpoint."""
+        if operation not in {"symbols", "definition", "callers", "callees", "impact"}:
+            raise ValueError("unsupported code intelligence operation")
+        return await self._code_intelligence_post(
+            f"/api/v1/code-intelligence/{operation}",
+            payload,
+        )
+
     def _session_client(self, user_id: Optional[str] = None):
         if user_id and user_id == self.admin_user_id and self.admin_user_client:
             return self.admin_user_client

@@ -1,0 +1,24 @@
+{
+  "initialized": true,
+  "version": "1.2.0",
+  "projectPath": "{workspace}",
+  "indexPath": "{workspace}/.codegraph",
+  "lastIndexed": "2026-07-08T07:37:09.448Z",
+  "fileCount": 2606,
+  "nodeCount": 61758,
+  "edgeCount": 178545,
+  "backend": "node-sqlite",
+  "languages": ["python", "typescript"],
+  "pendingChanges": {
+    "added": 0,
+    "modified": 0,
+    "removed": 0
+  },
+  "worktreeMismatch": null,
+  "index": {
+    "builtWithVersion": "1.2.0",
+    "builtWithExtractionVersion": 24,
+    "currentExtractionVersion": 24,
+    "reindexRecommended": false
+  }
+}

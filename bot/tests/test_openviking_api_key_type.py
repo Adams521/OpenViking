@@ -2812,7 +2812,7 @@ async def test_experience_reminder_follows_direct_case_experience_links(monkeypa
     case_uri = "viking://user/admin/memories/cases/case1.md"
     exp_uri = "viking://user/admin/memories/experiences/exp1.md"
     direct_exp_uri = "viking://user/admin/memories/experiences/direct.md"
-    case_content = MemoryFileUtils.write(
+    MemoryFileUtils.write(
         MemoryFile(
             uri=case_uri,
             content="# case1\n\n## Linked Experiences\n- exp1",

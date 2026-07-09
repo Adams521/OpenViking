@@ -19,18 +19,31 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import os
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Any, List, Literal, Optional
+from typing import Annotated, Any, List, Literal, Optional
 from urllib.parse import quote
 
+from fastapi.concurrency import run_in_threadpool
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from openviking.codeint import (
+    CodeEvidenceBudgetPolicy,
+    CodeOperation,
+    CodeOperationEdge,
+    CodeOperationNode,
+    CodeOperationRequest,
+    CodeOperationResult,
+    ExternalCodeIndexStatus,
+    validate_strict_resource_uri,
+)
 from openviking.parse.parsers.code.ast.code_tools import (
     CODE_SEARCH_CONCURRENCY,
     expand_symbol,
@@ -838,6 +851,438 @@ async def forget(uri: str, recursive: bool = False) -> str:
     return f"Deleted: {uri}"
 
 
+# -- readonly code intelligence -------------------------------------------
+
+
+_CODE_BUDGETS = CodeEvidenceBudgetPolicy()
+_MAX_DEPTH = 10
+_MAX_SYMBOL_LIMIT = 100
+_MAX_DEFINITION_LIMIT = 50
+_INVALID_CODE_RESOURCE_URI_MESSAGE = "Invalid code intelligence resource URI."
+_CODE_TOOL_ANNOTATIONS = ToolAnnotations(
+    readOnlyHint=True,
+    destructiveHint=False,
+    idempotentHint=True,
+    openWorldHint=False,
+)
+_CodeResourceUri = Annotated[
+    str,
+    Field(description="Strict viking://resources/... code resource URI."),
+]
+_LOCAL_OR_WORKSPACE_PATH_RE = re.compile(
+    r"(^|[\s=:\"'`(])/(home|tmp|var|private|Users|root|mnt|opt|workspace|workspaces)\b"
+)
+_WINDOWS_PATH_RE = re.compile(r"(^|[^A-Za-z0-9_])[A-Za-z]:[\\/]")
+_UNSAFE_MCP_OUTPUT_MARKERS = (
+    ".codegraph",
+    "active/workspace",
+    "metadata.json",
+    "build.lock",
+    "workspace_path",
+    "index_path",
+    "internal_path",
+    "Traceback",
+    "traceback",
+    "stderr",
+    "stdout",
+    "stack trace",
+    "stacktrace",
+    "viking://user/",
+    "viking://temp/",
+)
+
+
+def _safe_code_resource_uri(resource_uri: object) -> tuple[str | None, str | None]:
+    try:
+        return validate_strict_resource_uri(resource_uri), None  # type: ignore[arg-type]
+    except ValueError:
+        return None, f"Error: {_INVALID_CODE_RESOURCE_URI_MESSAGE}"
+
+
+def _require_non_empty_text(value: object, field_name: str) -> tuple[str | None, str | None]:
+    if not isinstance(value, str) or value == "":
+        return None, f"Error: code intelligence {field_name} must be a non-empty string."
+    return value, None
+
+
+def _validate_optional_kind(kind: object | None) -> tuple[str | None, str | None]:
+    if kind is None:
+        return None, None
+    if not isinstance(kind, str):
+        return None, "Error: code intelligence kind must be a string when provided."
+    return kind, None
+
+
+def _validate_optional_int(
+    value: object | None,
+    *,
+    field_name: str,
+    max_value: int,
+) -> tuple[int | None, str | None]:
+    if value is None:
+        return None, None
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1 or value > max_value:
+        return None, (
+            f"Error: code intelligence {field_name} must be an integer between "
+            f"1 and {max_value}."
+        )
+    return value, None
+
+
+def _validate_include_snippets(value: object) -> tuple[bool | None, str | None]:
+    if not isinstance(value, bool):
+        return None, "Error: code intelligence include_snippets must be a boolean."
+    return value, None
+
+
+def _is_safe_mcp_output_text(value: object) -> bool:
+    if value is None:
+        return True
+    text = str(value)
+    if _WINDOWS_PATH_RE.search(text) or _LOCAL_OR_WORKSPACE_PATH_RE.search(text):
+        return False
+    return not any(marker in text for marker in _UNSAFE_MCP_OUTPUT_MARKERS)
+
+
+def _append_safe_value(lines: list[str], label: str, value: object | None) -> None:
+    if value is not None and _is_safe_mcp_output_text(value):
+        lines.append(f"{label}: {value}")
+
+
+def _enum_value(value: object) -> str:
+    return str(getattr(value, "value", value))
+
+
+def _format_safe_warning_lines(warnings: list[str]) -> list[str]:
+    safe = [warning for warning in warnings if _is_safe_mcp_output_text(warning)]
+    if not safe:
+        return []
+    return [f"warnings: {len(safe)}"] + [f"- {warning}" for warning in safe]
+
+
+def _format_code_status_result(status: ExternalCodeIndexStatus) -> str:
+    lines = [
+        "operation: status",
+        f"resource_uri: {status.resource_uri}",
+        f"provider: {_enum_value(status.provider)}",
+        f"index_status: {_enum_value(status.status)}",
+    ]
+    _append_safe_value(lines, "checked_at", status.checked_at)
+    if status.fallback is not None:
+        _append_safe_value(lines, "fallback.mode", status.fallback.mode)
+        _append_safe_value(lines, "fallback.reason", status.fallback.reason)
+        _append_safe_value(lines, "fallback.operation", status.fallback.operation)
+    if status.filtered_count is not None:
+        lines.append(f"filtered_count: {status.filtered_count}")
+    if status.last_error is not None:
+        _append_safe_value(lines, "last_error.code", status.last_error.code)
+        _append_safe_value(lines, "last_error.summary", status.last_error.summary)
+    lines.extend(_format_safe_warning_lines(status.warnings))
+    return "\n".join(lines)
+
+
+def _format_node_row(index: int, node: CodeOperationNode) -> str | None:
+    pieces = [f"{index}."]
+    for key in ("name", "qualified_name", "kind", "language"):
+        value = getattr(node, key)
+        if value is not None:
+            if not _is_safe_mcp_output_text(value):
+                return None
+            pieces.append(f"{key}={value}")
+    if node.location is not None:
+        for key in ("uri", "relative_path"):
+            value = getattr(node.location, key)
+            if not _is_safe_mcp_output_text(value):
+                return None
+            pieces.append(f"{key}={value}")
+        line_range = f"{node.location.line_start}-{node.location.line_end}"
+        pieces.append(f"lines={line_range}")
+    if node.score is not None:
+        pieces.append(f"score={node.score:.3g}")
+    return " ".join(pieces)
+
+
+def _format_snippet(snippet: str | None) -> list[str]:
+    if not snippet or not _is_safe_mcp_output_text(snippet):
+        return []
+    lines = snippet.splitlines()
+    if len(lines) > 20:
+        lines = lines[:20] + ["..."]
+    rendered = "\n".join(lines)
+    if len(rendered) > 1000:
+        rendered = rendered[:1000] + "..."
+    return ["  snippet:"] + [f"    {line}" for line in rendered.splitlines()]
+
+
+def _format_edge_row(index: int, edge: CodeOperationEdge) -> str | None:
+    values = (
+        edge.source_qualified_name,
+        edge.relationship,
+        edge.target_qualified_name,
+    )
+    if not all(_is_safe_mcp_output_text(value) for value in values):
+        return None
+    return (
+        f"{index}. {edge.source_qualified_name} "
+        f"-[{edge.relationship}]-> {edge.target_qualified_name}"
+    )
+
+
+def _format_code_operation_result(result: CodeOperationResult) -> str:
+    lines = [
+        f"operation: {_enum_value(result.operation)}",
+        f"status: {_enum_value(result.status)}",
+        f"resource_uri: {result.resource_uri}",
+        f"provider: {_enum_value(result.provider)}",
+        f"index_status: {_enum_value(result.index_status)}",
+        f"node_count: {result.node_count}",
+        f"edge_count: {result.edge_count}",
+    ]
+    if result.filtered_count is not None:
+        lines.append(f"filtered_count: {result.filtered_count}")
+    _append_safe_value(lines, "checked_at", result.checked_at)
+    if result.fallback is not None:
+        _append_safe_value(lines, "fallback.mode", result.fallback.mode)
+        _append_safe_value(lines, "fallback.reason", result.fallback.reason)
+        _append_safe_value(lines, "fallback.operation", result.fallback.operation)
+    if result.last_error is not None:
+        _append_safe_value(lines, "last_error.code", result.last_error.code)
+        _append_safe_value(lines, "last_error.summary", result.last_error.summary)
+    lines.extend(_format_safe_warning_lines(result.warnings))
+
+    node_lines: list[str] = []
+    for index, node in enumerate(result.nodes, start=1):
+        row = _format_node_row(index, node)
+        if row is None:
+            continue
+        node_lines.append(row)
+        node_lines.extend(_format_snippet(node.snippet))
+    if node_lines:
+        lines.append("nodes:")
+        lines.extend(node_lines)
+
+    edge_lines = [
+        row
+        for index, edge in enumerate(result.edges, start=1)
+        if (row := _format_edge_row(index, edge)) is not None
+    ]
+    if edge_lines:
+        lines.append("edges:")
+        lines.extend(edge_lines)
+    return "\n".join(lines)
+
+
+async def _read_code_status(resource_uri: object) -> str:
+    safe_uri, error = _safe_code_resource_uri(resource_uri)
+    if error:
+        return error
+    assert safe_uri is not None
+    ctx = _get_ctx()
+    code_intelligence = get_service().code_intelligence
+    try:
+        layout = code_intelligence.index_service.resolve_workspace(
+            safe_uri,
+            account_id=ctx.account_id,
+        )
+        status = await run_in_threadpool(
+            code_intelligence.index_service.read_query_readiness,
+            layout,
+        )
+    except Exception:
+        return "Error: code intelligence status lookup failed."
+    return _format_code_status_result(status)
+
+
+async def _run_code_operation(
+    operation: CodeOperation,
+    resource_uri: object,
+    *,
+    query: object | None = None,
+    symbol: object | None = None,
+    kind: object | None = None,
+    limit: object | None = None,
+    depth: object | None = None,
+    include_snippets: object = True,
+) -> str:
+    safe_uri, error = _safe_code_resource_uri(resource_uri)
+    if error:
+        return error
+    assert safe_uri is not None
+    if operation is CodeOperation.SYMBOLS:
+        query_value, error = _require_non_empty_text(query, "query")
+        symbol_value = None
+        max_limit = _MAX_SYMBOL_LIMIT
+    else:
+        symbol_value, error = _require_non_empty_text(symbol, "symbol")
+        query_value = None
+        max_limit = (
+            _MAX_DEFINITION_LIMIT
+            if operation is CodeOperation.DEFINITION
+            else (
+                _CODE_BUDGETS.max_impact_nodes
+                if operation is CodeOperation.IMPACT
+                else _CODE_BUDGETS.max_call_chain_nodes
+            )
+        )
+    if error:
+        return error
+    kind_value, error = _validate_optional_kind(kind)
+    if error:
+        return error
+    limit_value, error = _validate_optional_int(
+        limit,
+        field_name="limit",
+        max_value=max_limit,
+    )
+    if error:
+        return error
+    depth_value = None
+    if operation in {CodeOperation.CALLERS, CodeOperation.CALLEES, CodeOperation.IMPACT}:
+        depth_value, error = _validate_optional_int(
+            depth,
+            field_name="depth",
+            max_value=_MAX_DEPTH,
+        )
+        if error:
+            return error
+    snippets_value, error = _validate_include_snippets(include_snippets)
+    if error:
+        return error
+
+    ctx = _get_ctx()
+    request = CodeOperationRequest(
+        operation=operation,
+        resource_uri=safe_uri,
+        account_id=ctx.account_id,
+        query=query_value,
+        symbol=symbol_value,
+        kind=kind_value,
+        limit=limit_value,
+        depth=depth_value,
+        include_snippets=snippets_value if snippets_value is not None else True,
+    )
+    code_intelligence = get_service().code_intelligence
+    method = getattr(code_intelligence, operation.value)
+    try:
+        result = await run_in_threadpool(method, request)
+    except Exception:
+        return "Error: code intelligence operation failed."
+    return _format_code_operation_result(result)
+
+
+@mcp.tool(annotations=_CODE_TOOL_ANNOTATIONS)
+async def code_status(resource_uri: _CodeResourceUri) -> str:
+    """Readonly Code Intelligence status for one strict viking://resources/... resource."""
+
+    return await _read_code_status(resource_uri)
+
+
+@mcp.tool(annotations=_CODE_TOOL_ANNOTATIONS)
+async def code_symbols(
+    resource_uri: _CodeResourceUri,
+    query: str,
+    kind: str | None = None,
+    limit: int | None = None,
+    include_snippets: bool = True,
+) -> str:
+    """Readonly Code Intelligence symbol search within one strict viking://resources/... resource."""
+
+    return await _run_code_operation(
+        CodeOperation.SYMBOLS,
+        resource_uri,
+        query=query,
+        kind=kind,
+        limit=limit,
+        include_snippets=include_snippets,
+    )
+
+
+@mcp.tool(annotations=_CODE_TOOL_ANNOTATIONS)
+async def code_definition(
+    resource_uri: _CodeResourceUri,
+    symbol: str,
+    kind: str | None = None,
+    limit: int | None = None,
+    include_snippets: bool = True,
+) -> str:
+    """Readonly Code Intelligence definition lookup within one strict viking://resources/... resource."""
+
+    return await _run_code_operation(
+        CodeOperation.DEFINITION,
+        resource_uri,
+        symbol=symbol,
+        kind=kind,
+        limit=limit,
+        include_snippets=include_snippets,
+    )
+
+
+@mcp.tool(annotations=_CODE_TOOL_ANNOTATIONS)
+async def code_callers(
+    resource_uri: _CodeResourceUri,
+    symbol: str,
+    kind: str | None = None,
+    limit: int | None = None,
+    depth: int | None = None,
+    include_snippets: bool = True,
+) -> str:
+    """Readonly Code Intelligence caller graph for one strict viking://resources/... resource."""
+
+    return await _run_code_operation(
+        CodeOperation.CALLERS,
+        resource_uri,
+        symbol=symbol,
+        kind=kind,
+        limit=limit,
+        depth=depth,
+        include_snippets=include_snippets,
+    )
+
+
+@mcp.tool(annotations=_CODE_TOOL_ANNOTATIONS)
+async def code_callees(
+    resource_uri: _CodeResourceUri,
+    symbol: str,
+    kind: str | None = None,
+    limit: int | None = None,
+    depth: int | None = None,
+    include_snippets: bool = True,
+) -> str:
+    """Readonly Code Intelligence callee graph for one strict viking://resources/... resource."""
+
+    return await _run_code_operation(
+        CodeOperation.CALLEES,
+        resource_uri,
+        symbol=symbol,
+        kind=kind,
+        limit=limit,
+        depth=depth,
+        include_snippets=include_snippets,
+    )
+
+
+@mcp.tool(annotations=_CODE_TOOL_ANNOTATIONS)
+async def code_impact(
+    resource_uri: _CodeResourceUri,
+    symbol: str,
+    kind: str | None = None,
+    limit: int | None = None,
+    depth: int | None = None,
+    include_snippets: bool = True,
+) -> str:
+    """Readonly Code Intelligence impact graph for one strict viking://resources/... resource."""
+
+    return await _run_code_operation(
+        CodeOperation.IMPACT,
+        resource_uri,
+        symbol=symbol,
+        kind=kind,
+        limit=limit,
+        depth=depth,
+        include_snippets=include_snippets,
+    )
+
+
 # -- code navigation -------------------------------------------------------
 
 
@@ -951,8 +1396,11 @@ async def health() -> str:
 async def mcp_lifespan():
     """Run the MCP session manager. Call this inside the FastAPI lifespan."""
     async with mcp.session_manager.run():
+        tool_names = [tool.name for tool in await mcp.list_tools()]
         logger.info(
-            "MCP endpoint ready (13 tools: find, search, read, list, remember, add_resource, grep, glob, code_outline, code_search, code_expand, forget, health)"
+            "MCP endpoint ready (%d tools: %s)",
+            len(tool_names),
+            ", ".join(tool_names),
         )
         yield
 

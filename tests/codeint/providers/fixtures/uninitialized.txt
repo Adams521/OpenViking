@@ -1,0 +1,1 @@
+CodeGraph is not initialized in this directory. Run codegraph init first.

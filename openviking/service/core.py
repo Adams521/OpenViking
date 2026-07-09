@@ -47,6 +47,7 @@ from openviking_cli.utils.config.storage_config import StorageConfig
 logger = get_logger(__name__)
 
 if TYPE_CHECKING:
+    from openviking.codeint.service import CodeIntelligenceService
     from openviking.session.compressor_v2 import SessionCompressorV2
 
 
@@ -98,9 +99,10 @@ class OpenVikingService:
         self._pack_service = PackService()
         self._search_service = SearchService()
         self._resource_memory_link_service = ResourceMemoryLinkService()
-        self._resource_service = ResourceService()
+        self._resource_service = ResourceService(config=config)
         self._session_service = SessionService()
         self._debug_service = DebugService()
+        self._code_intelligence_service: Optional["CodeIntelligenceService"] = None
 
         # State
         self._initialized = False
@@ -278,6 +280,19 @@ class OpenVikingService:
         """Get DebugService instance."""
         return self._debug_service
 
+    @property
+    def code_intelligence(self) -> "CodeIntelligenceService":
+        """Get the lazy Code Intelligence service."""
+        if self._code_intelligence_service is None:
+            from openviking.codeint import CodeIndexService, CodeIntelligenceService
+            from openviking.codeint.providers import CodegraphProvider
+
+            self._code_intelligence_service = CodeIntelligenceService(
+                index_service=CodeIndexService(config=self._config),
+                provider=CodegraphProvider(),
+            )
+        return self._code_intelligence_service
+
     async def initialize(self) -> None:
         """Initialize OpenViking storage and indexes."""
         if self._initialized:
@@ -395,6 +410,7 @@ class OpenVikingService:
             skill_processor=self._skill_processor,
             watch_scheduler=self._watch_scheduler,
             resource_memory_link_service=self._resource_memory_link_service,
+            config=self._config,
         )
         self._session_service.set_dependencies(
             vikingdb=self._vikingdb_manager,
@@ -467,6 +483,7 @@ class OpenVikingService:
         self._session_compressor = None
         self._directory_initializer = None
         self._privacy_config_service = None
+        self._code_intelligence_service = None
         self._initialized = False
 
         # Clear the process-wide registration if it still points at us, so a

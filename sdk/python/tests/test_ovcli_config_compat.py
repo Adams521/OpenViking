@@ -32,6 +32,26 @@ def test_async_http_client_loads_connection_fields_from_ovcli_config(tmp_path, m
     assert client._timeout == 12.5
 
 
+def test_async_http_client_accepts_rust_ovcli_display_fields(tmp_path, monkeypatch):
+    config_path = tmp_path / "ovcli.conf"
+    config_path.write_text(
+        json.dumps(
+            {
+                "url": "http://config-host:1933",
+                "output": "json",
+                "show_progress": False,
+                "verbose": False,
+            }
+        )
+    )
+    monkeypatch.setenv("OPENVIKING_CLI_CONFIG_FILE", str(config_path))
+    monkeypatch.delenv("OPENVIKING_URL", raising=False)
+
+    client = AsyncHTTPClient()
+
+    assert client._url == "http://config-host:1933"
+
+
 def test_async_http_client_loads_upload_mode_and_extra_headers_from_ovcli_config(
     tmp_path, monkeypatch
 ):

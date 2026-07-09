@@ -11,6 +11,12 @@ RESOURCE_QA_ALLOWED_TOOLS = [
     "openviking_list",
     "openviking_grep",
     "openviking_glob",
+    "openviking_code_status",
+    "openviking_code_symbols",
+    "openviking_code_definition",
+    "openviking_code_callers",
+    "openviking_code_callees",
+    "openviking_code_impact",
 ]
 
 RESOURCE_QA_DISABLED_TOOLS = [

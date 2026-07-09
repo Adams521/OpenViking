@@ -30,12 +30,15 @@ OV owns Codegraph indexes under the OV data directory:
 <ov-data-dir>/code_indexes/
   <account_id>/
     <resource_id_or_hash>/
-      workspace/
-      .codegraph/
+      active/
+        workspace/
+        .codegraph/
+      builds/
       metadata.json
+      build.lock
 ```
 
-This avoids dependency on the original source checkout, allows resource lifecycle cleanup, and prevents exposing `/home/...` paths.
+`workspace` is a clean source snapshot built from imported resource materialized contents, not from the user's checkout or an upload temp path. `builds/` holds staging builds. `active/` is swapped only after provider probe, index build, path mapping sanity check, and metadata validation succeed. This avoids dependency on the original source checkout, allows resource lifecycle cleanup, and prevents exposing `/home/...` paths.
 
 ## State Model
 
@@ -48,7 +51,7 @@ Index status values:
 - `failed`: build or provider operation failed, but resource remains usable.
 - `incompatible`: provider version/schema/capability probe failed.
 
-Metadata stores resource URI, account ID, provider, provider version, schema version, status, workspace path, index path, source kind, source fingerprint or resource revision, timestamps, and last error.
+Metadata stores resource URI, account ID, provider, provider version, schema version, capabilities, status, internal workspace/index paths, source fingerprint or resource revision, timestamps, and sanitized last error. External status surfaces expose only an allowlist DTO and never expose workspace/index paths or provider raw output.
 
 ## Stable Operations
 
@@ -87,9 +90,11 @@ Snippet defaults:
 
 ## Provider Compatibility
 
-`CodegraphProvider.probe()` checks provider availability, version, schema version, required tables/fields or commands, and supported capabilities. Incompatible providers mark the index `incompatible` and trigger fallback without changing the upper service contract.
+`CodegraphProvider.probe()` checks provider availability, version, schema or extraction version, required JSON commands, supported capabilities, and that the index path belongs to the OV-managed workspace. Incompatible providers mark the index `incompatible` and trigger fallback without changing the upper service contract.
 
 Multiple Codegraph versions, if needed, are handled inside the provider adapter rather than in Bot, CLI, HTTP, MCP, or prompts.
+
+Epic 2 owns a minimal provider probe/build adapter so lifecycle stories can determine `incompatible`, `failed`, and false-ready states before the full Epic 3 query service exists. Epic 3 expands the same adapter boundary for stable query operations.
 
 ## Native Codegraph Access
 

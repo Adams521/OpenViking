@@ -12,6 +12,7 @@ inputDocuments:
   - ../specs/spec-codegraph-integration/api-contract.md
   - ../specs/spec-codegraph-integration/path-security-budget.md
   - ../../docs/design/2026-07-08-codegraph-integration-design.md
+  - ../../docs/design/2026-07-08-codegraph-v1-contract-freeze.md
 ---
 
 # OpenViking - Epic Breakdown
@@ -24,7 +25,7 @@ This document decomposes the OpenViking Codegraph integration into implementable
 
 ### Functional Requirements
 
-FR1: Local directory resources can opt into provider-backed code intelligence during `add_resource` or reindex.
+FR1: Local directory resources can opt into provider-backed code intelligence during `add_resource` or reindex. Top-level `add_resource` `wait` still controls normal resource ingestion and semantic/vector queue behavior; nested `code_intelligence.wait` controls only code intelligence build completion.
 
 FR2: OpenViking stores code indexes in an OV-managed data-dir workspace and tracks per-resource status metadata.
 
@@ -36,7 +37,7 @@ FR5: Stable Code Intelligence V1 operations support status, symbols, definition,
 
 FR6: Bot, CLI, HTTP, and MCP consume the same `CodeIntelligenceService` contract.
 
-FR7: Codegraph provider compatibility is checked through version/schema/capability probe.
+FR7: Codegraph provider compatibility is checked through version/schema/capability probe before code index metadata can become `ready`.
 
 FR8: Failed, stale, missing, or incompatible indexes degrade to OV search/read/grep with user-visible notice and operator warning logs.
 
@@ -75,6 +76,7 @@ NFR8: Disk growth is opt-in and later cleanup/quota work remains possible.
 - Decide workspace materialization before product-code implementation.
 - Use `/api/v1/code-intelligence/*` for V1 to avoid current `/api/v1/code/*` conflicts.
 - Define request/config schema in existing forbid-extra models before accepting new options.
+- Implement minimal provider probe/build adapter before add_resource build lifecycle stories depend on `incompatible` and false-ready outcomes.
 - Define atomic metadata writes, per-resource build locking, and stale behavior.
 - Add security tests that inject absolute local paths and assert redaction.
 - Keep native Codegraph execution trusted-local only unless a future spec adds remote redaction/sandboxing.
@@ -97,7 +99,7 @@ FR5: Epic 3 - stable service/API.
 
 FR6: Epic 3 and Epic 4 - shared service consumption.
 
-FR7: Epic 3 and Epic 5 - provider probe and compatibility.
+FR7: Epic 2 and Epic 5 - provider probe and compatibility.
 
 FR8: Epic 3, Epic 4, and Epic 5 - fallback, logging, and telemetry.
 
@@ -125,7 +127,7 @@ Resolve implementation blockers so the integration can be developed without gues
 
 Allow OpenViking to create, track, wait for, fail, and rebuild code indexes for local directory resources without breaking normal resource ingestion.
 
-**FRs covered:** FR1, FR2, FR3, FR4
+**FRs covered:** FR1, FR2, FR3, FR4, FR7
 
 ### Epic 3: Stable Code Intelligence Service And API
 
@@ -201,7 +203,23 @@ So that code indexing can be enabled and inspected without ad hoc fields.
 **When** status is read
 **Then** it supports `missing`, `building`, `ready`, `stale`, `failed`, and `incompatible`.
 
-### Story 2.2: Create OV Managed Code Workspace And Metadata
+### Story 2.2: Add Provider Probe And Build Adapter
+
+As an OpenViking maintainer,
+I want a minimal Codegraph provider probe/build adapter in the index lifecycle,
+So that lifecycle stories can classify incompatible providers and avoid false-ready indexes before stable query APIs exist.
+
+**Acceptance Criteria:**
+
+**Given** Codegraph is unavailable, schema-incompatible, missing required capabilities, or points outside the OV-managed workspace
+**When** the lifecycle probe runs
+**Then** metadata records `incompatible` or `failed` with a structured sanitized reason and never records `ready`.
+
+**Given** Codegraph probe, build, path mapping sanity check, or metadata validation fails
+**When** a build lifecycle completes
+**Then** `active/` is not promoted, terminal metadata is written, and resource import remains usable with warnings.
+
+### Story 2.3: Create OV Managed Code Workspace And Metadata
 
 As an OpenViking operator,
 I want per-resource index workspaces in the OV data directory,
@@ -211,13 +229,13 @@ So that indexes are lifecycle-owned by OV and not tied to user source checkouts.
 
 **Given** a local directory resource and a selected materialization strategy
 **When** an index workspace is created
-**Then** workspace, `.codegraph`, and metadata paths are under the OV data directory.
+**Then** it uses `<ov-data-dir>/code_indexes/<account>/<resource>/active/workspace`, `active/.codegraph`, `builds/`, `metadata.json`, and `build.lock`.
 
 **Given** metadata is exposed externally
 **When** API or CLI returns status
 **Then** absolute workspace/index paths are not returned to untrusted clients.
 
-### Story 2.3: Hook add_resource To Optional Index Build
+### Story 2.4: Hook add_resource To Optional Index Build
 
 As an OpenViking user,
 I want `add_resource` to optionally build code intelligence for local code directories,
@@ -229,11 +247,15 @@ So that later code queries are fast.
 **When** `add_resource` runs
 **Then** normal resource import still runs and a code index build is scheduled or executed according to wait mode.
 
+**Given** `code_intelligence.enabled=false` or `code_intelligence.build_on_add_resource=false`
+**When** `add_resource` runs with any nested `code_intelligence.wait` value
+**Then** no code index build is triggered by the nested wait setting.
+
 **Given** a non-local or unsupported resource
 **When** `add_resource` runs
 **Then** code index status remains `missing` or unsupported without failing import.
 
-### Story 2.4: Isolate Build Failures And Warnings
+### Story 2.5: Isolate Build Failures And Warnings
 
 As an OpenViking user,
 I want resource import to succeed even if Codegraph fails,
@@ -249,7 +271,7 @@ So that code intelligence remains an enhancement rather than a hard dependency.
 **When** the warning is returned to a user
 **Then** user-visible text excludes absolute local paths.
 
-### Story 2.5: Implement wait false And stale Semantics
+### Story 2.6: Implement wait And stale Semantics
 
 As an OpenViking client,
 I want predictable wait and stale behavior,
@@ -257,11 +279,15 @@ So that queries never surprise users with hidden index builds.
 
 **Acceptance Criteria:**
 
-**Given** `wait=true`
-**When** code intelligence is enabled
+**Given** top-level `add_resource` `wait=true`
+**When** code intelligence is disabled or `build_on_add_resource=false`
+**Then** completion only follows normal resource ingestion/semantic queue wait behavior and does not trigger a code index build.
+
+**Given** nested `code_intelligence.wait=true`
+**When** code intelligence is enabled and `build_on_add_resource=true`
 **Then** completion waits for index `ready`, `failed`, or `incompatible`.
 
-**Given** `wait=false` or `building`
+**Given** nested `code_intelligence.wait=false` or an index is `building`
 **When** a code query arrives
 **Then** the query does not start a build and returns status/fallback metadata.
 
@@ -269,21 +295,21 @@ So that queries never surprise users with hidden index builds.
 
 Expose normalized, safe code evidence independent of provider internals.
 
-### Story 3.1: Define Provider Protocol And Codegraph Probe
+### Story 3.1: Expand Provider Protocol For Stable Queries
 
 As an OpenViking maintainer,
-I want a provider protocol and Codegraph probe,
-So that provider compatibility is testable and isolated.
+I want the Epic 2 provider adapter expanded for stable query operations,
+So that provider compatibility remains isolated while clients receive normalized code evidence.
 
 **Acceptance Criteria:**
 
-**Given** Codegraph is unavailable or schema-incompatible
-**When** `probe()` runs
-**Then** status becomes `incompatible` or `failed` with a structured reason.
+**Given** the Epic 2 probe/build adapter exists
+**When** stable query operations are added
+**Then** provider-native parsing remains inside the adapter and upper service code consumes normalized results only.
 
-**Given** Codegraph is supported
-**When** `probe()` runs
-**Then** it reports version, schema, and capabilities.
+**Given** Codegraph status/query/callers/callees/impact JSON fixtures
+**When** adapter tests run
+**Then** each in-scope V1 command is parsed without leaking provider-native output to product clients.
 
 ### Story 3.2: Implement Stable Code Operations
 

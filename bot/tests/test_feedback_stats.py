@@ -1,7 +1,6 @@
 import json
 
 import pytest
-
 from vikingbot.observability.feedback_stats import (
     FEEDBACK_STATS_SORT_FIELDS,
     build_feedback_stats_display,

@@ -1,0 +1,14 @@
+[
+  {
+    "node": {
+      "kind": "function",
+      "name": "Unsafe",
+      "qualifiedName": "unsafe.Unsafe",
+      "filePath": "/tmp/openviking-upload/checkout/unsafe.py",
+      "language": "python",
+      "lineStart": 1,
+      "lineEnd": 2
+    },
+    "score": 0.5
+  }
+]

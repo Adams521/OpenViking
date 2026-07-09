@@ -5,6 +5,7 @@
 `CodeIntelligenceProvider` exposes:
 
 - `probe(index_metadata) -> ProviderProbe`
+- `build(build_request) -> ProviderBuildResult`
 - `status(resource_uri) -> CodeIndexStatus`
 - `symbols(request) -> CodeQueryResult`
 - `definition(request) -> CodeQueryResult`
@@ -35,6 +36,8 @@ Probe output:
   "compatible": true
 }
 ```
+
+Epic 2 implements the minimal probe/build adapter before the full stable query service. That adapter must classify missing binary, unsupported version/schema/capabilities, and non-OV-managed index paths as `incompatible` or `failed` terminal metadata without allowing a false `ready` state. Epic 3 adds the stable query operations on the same provider boundary.
 
 ## Backend Choice
 

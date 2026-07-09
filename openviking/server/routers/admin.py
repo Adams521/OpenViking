@@ -4,9 +4,11 @@
 
 import asyncio
 
-from fastapi import APIRouter, Body, Depends, Path, Request
+from fastapi import APIRouter, Body, Depends, Path, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
+from openviking.codeint import validate_strict_resource_uri
 from openviking.server.auth import (
     get_api_key_manager_or_raise,
     get_request_context,
@@ -84,6 +86,13 @@ def _check_account_access(ctx: RequestContext, account_id: str) -> None:
         raise PermissionDeniedError(f"ADMIN can only manage account: {ctx.account_id}")
 
 
+def _strict_code_resource_uri(value: str) -> str:
+    try:
+        return validate_strict_resource_uri(value)
+    except ValueError as exc:
+        raise InvalidArgumentError("Invalid code intelligence resource URI.") from exc
+
+
 def _has_add_targets(user_config: UserConfig | None) -> bool:
     return bool(
         user_config and (user_config.add_targets.resource_uri or user_config.add_targets.skill_uri)
@@ -97,6 +106,7 @@ def _validate_initial_user_config(
 ) -> None:
     if not _has_add_targets(user_config):
         return
+    assert user_config is not None
     if service.viking_fs is None:
         raise FailedPreconditionError("OpenViking service is not initialized.")
     validate_add_targets(
@@ -156,6 +166,28 @@ async def _run_legacy_migration_task(
 
 
 # ---- Account endpoints ----
+
+
+@router.get("/code-intelligence/status")
+@require_auth_root_or_admin
+async def admin_code_intelligence_status(
+    request: Request,
+    resource_uri: str = Query(..., min_length=1),
+    account_id: str | None = Query(default=None, min_length=1),
+    ctx: RequestContext = Depends(get_request_context),
+):
+    """Read a safe, resource-scoped Code Intelligence status for administrators."""
+    del request
+    safe_resource_uri = _strict_code_resource_uri(resource_uri)
+    target_account_id = account_id or ctx.account_id
+    _check_account_access(ctx, target_account_id)
+    code_intelligence = get_service().code_intelligence
+    layout = code_intelligence.index_service.resolve_workspace(
+        safe_resource_uri,
+        account_id=target_account_id,
+    )
+    status = await run_in_threadpool(code_intelligence.index_service.read_query_readiness, layout)
+    return Response(status="ok", result=status.model_dump(mode="json", exclude_none=True))
 
 
 @router.post("/accounts")

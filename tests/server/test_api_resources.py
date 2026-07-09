@@ -8,6 +8,7 @@ import zipfile
 
 import httpx
 
+from openviking.codeint.models import CodeIntelligenceProviderName
 from openviking.storage.viking_fs import get_viking_fs
 from openviking.telemetry import get_current_telemetry
 
@@ -95,6 +96,155 @@ async def test_add_resource_forwards_args_to_service(
 
     assert resp.status_code == 200
     assert seen["args"] == {"feishu_access_token": "u-test"}
+
+
+async def test_add_resource_forwards_code_intelligence_to_service(
+    client: httpx.AsyncClient,
+    service,
+    monkeypatch,
+):
+    seen = {}
+
+    async def fake_add_resource(**kwargs):
+        seen.update(kwargs)
+        return {
+            "status": "success",
+            "root_uri": "viking://resources/demo",
+        }
+
+    monkeypatch.setattr(service.resources, "add_resource", fake_add_resource)
+
+    resp = await client.post(
+        "/api/v1/resources",
+        json={
+            "path": "https://example.com/demo.md",
+            "code_intelligence": {
+                "enabled": True,
+                "provider": "codegraph",
+                "build_on_add_resource": False,
+                "wait": False,
+            },
+        },
+    )
+
+    assert resp.status_code == 200
+    code_intelligence = seen["code_intelligence"]
+    assert code_intelligence.enabled is True
+    assert code_intelligence.provider is CodeIntelligenceProviderName.CODEGRAPH
+    assert code_intelligence.build_on_add_resource is False
+    assert code_intelligence.wait is False
+
+
+async def test_add_resource_omits_code_intelligence_when_request_omits_it(
+    client: httpx.AsyncClient,
+    service,
+    monkeypatch,
+):
+    seen = {}
+
+    async def fake_add_resource(**kwargs):
+        seen.update(kwargs)
+        return {
+            "status": "success",
+            "root_uri": "viking://resources/demo",
+        }
+
+    monkeypatch.setattr(service.resources, "add_resource", fake_add_resource)
+
+    resp = await client.post(
+        "/api/v1/resources",
+        json={"path": "https://example.com/demo.md"},
+    )
+
+    assert resp.status_code == 200
+    assert seen["code_intelligence"] is None
+
+
+async def test_add_resource_rejects_invalid_code_intelligence_payload(
+    client: httpx.AsyncClient,
+):
+    resp = await client.post(
+        "/api/v1/resources",
+        json={
+            "path": "https://example.com/demo.md",
+            "code_intelligence": {"enabled": True, "provider": "other"},
+        },
+    )
+
+    assert resp.status_code == 400
+    body = resp.json()
+    assert body["status"] == "error"
+    assert body["error"]["code"] == "INVALID_ARGUMENT"
+    assert "code_intelligence" in body["error"]["message"]
+
+
+async def test_add_resource_rejects_unknown_code_intelligence_field(
+    client: httpx.AsyncClient,
+):
+    resp = await client.post(
+        "/api/v1/resources",
+        json={
+            "path": "https://example.com/demo.md",
+            "code_intelligence": {"enabled": True, "unexpected": True},
+        },
+    )
+
+    assert resp.status_code == 400
+    body = resp.json()
+    assert body["status"] == "error"
+    assert body["error"]["code"] == "INVALID_ARGUMENT"
+    assert "unexpected" in body["error"]["message"]
+
+
+async def test_add_resource_serializes_code_intelligence_warnings(
+    client: httpx.AsyncClient,
+    service,
+    monkeypatch,
+):
+    async def fake_add_resource(**kwargs):
+        del kwargs
+        return {
+            "status": "success",
+            "root_uri": "viking://resources/demo",
+            "code_intelligence": {
+                "resource_uri": "viking://resources/demo",
+                "provider": "codegraph",
+                "status": "failed",
+                "last_error": {
+                    "code": "provider_build_failed",
+                    "summary": (
+                        "Code graph intelligence is unavailable for this resource; "
+                        "OpenViking search/read remain available."
+                    ),
+                },
+                "warnings": [
+                    (
+                        "Code graph intelligence is unavailable for this resource; "
+                        "OpenViking search/read remain available."
+                    )
+                ],
+            },
+        }
+
+    monkeypatch.setattr(service.resources, "add_resource", fake_add_resource)
+
+    resp = await client.post(
+        "/api/v1/resources",
+        json={
+            "path": "https://example.com/demo.md",
+            "code_intelligence": {
+                "enabled": True,
+                "provider": "codegraph",
+                "build_on_add_resource": True,
+                "wait": True,
+            },
+        },
+    )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["result"]["code_intelligence"]["status"] == "failed"
+    assert body["result"]["code_intelligence"]["warnings"]
 
 
 async def test_add_resource_with_telemetry_wait(
@@ -810,10 +960,6 @@ async def test_add_resource_non_wait_queue_task_queryable(
     sample_markdown_file,
     upload_temp_dir,
 ):
-    from openviking.service.task_tracker import reset_task_tracker
-
-    reset_task_tracker()
-
     resp = await client.post(
         "/api/v1/resources",
         json={

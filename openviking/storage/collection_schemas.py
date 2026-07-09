@@ -46,6 +46,9 @@ logger = get_logger(__name__)
 EMBEDDING_META_MARKER = "\n\n[openviking.embedding]\n"
 
 _EMBEDDING_COMPATIBILITY_KEYS = ("provider", "model", "dimension", "model_identity")
+_LOCAL_VECTOR_FIELDS_LIMIT_BYTES = 60_000
+_LOCAL_VECTOR_TEXT_FIELD_LIMIT_BYTES = 24_000
+_LOCAL_VECTOR_BULK_TEXT_FIELDS = ("content", "abstract")
 
 
 @dataclass
@@ -535,6 +538,72 @@ class TextEmbeddingHandler(DequeueHandlerBase):
     ) -> str:
         return f"{message} ({cls._embedding_msg_log_context(embedding_msg)})"
 
+    @staticmethod
+    def _truncate_utf8(text: str, max_bytes: int) -> str:
+        encoded = text.encode("utf-8")
+        if len(encoded) <= max_bytes:
+            return text
+
+        suffix = f"\n\n[openviking.vector_index_truncated original_bytes={len(encoded)}]"
+        suffix_bytes = suffix.encode("utf-8")
+        body_limit = max(0, max_bytes - len(suffix_bytes))
+        return encoded[:body_limit].decode("utf-8", errors="ignore") + suffix
+
+    @staticmethod
+    def _scalar_fields_size(data: Dict[str, Any]) -> int:
+        scalar_data = {
+            key: value
+            for key, value in data.items()
+            if key not in {"vector", "sparse_vector"}
+        }
+        return len(
+            json.dumps(scalar_data, ensure_ascii=False, default=str).encode("utf-8")
+        )
+
+    @classmethod
+    def _prepare_vector_db_payload(cls, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Keep local vector DB scalar metadata below its serialized field limit."""
+        prepared = dict(data)
+        truncated = False
+
+        for key in _LOCAL_VECTOR_BULK_TEXT_FIELDS:
+            value = prepared.get(key)
+            if isinstance(value, str):
+                shortened = cls._truncate_utf8(value, _LOCAL_VECTOR_TEXT_FIELD_LIMIT_BYTES)
+                truncated = truncated or shortened != value
+                prepared[key] = shortened
+
+        for _ in range(8):
+            size = cls._scalar_fields_size(prepared)
+            if size <= _LOCAL_VECTOR_FIELDS_LIMIT_BYTES:
+                break
+
+            candidates = [
+                (len(value.encode("utf-8")), key, value)
+                for key, value in prepared.items()
+                if key not in {"id", "uri", "account_id", "owner_user_id"}
+                and isinstance(value, str)
+                and value
+            ]
+            if not candidates:
+                break
+
+            current_bytes, key, value = max(candidates)
+            overage = max(0, size - _LOCAL_VECTOR_FIELDS_LIMIT_BYTES)
+            next_limit = max(0, current_bytes - overage - 2048)
+            if next_limit >= current_bytes:
+                next_limit = max(0, current_bytes // 2)
+            shortened = cls._truncate_utf8(value, next_limit)
+            truncated = truncated or shortened != value
+            prepared[key] = shortened
+
+        if truncated:
+            logger.debug(
+                "Truncated oversized vector DB scalar fields for %s",
+                prepared.get("uri", "<unknown>"),
+            )
+        return prepared
+
     async def on_dequeue(self, data: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         """Process dequeued message and add embedding vector(s)."""
         if not data:
@@ -759,6 +828,7 @@ class TextEmbeddingHandler(DequeueHandlerBase):
                         user_id="default",
                     )
                     ctx = RequestContext(user=user, role=Role.ROOT)
+                    inserted_data = self._prepare_vector_db_payload(inserted_data)
                     result = await self._vikingdb.upsert(
                         inserted_data,
                         ctx=ctx,

@@ -17,6 +17,7 @@ from loguru import logger
 
 from vikingbot.agent.context import ContextBuilder
 from vikingbot.agent.memory import MemoryStore
+from vikingbot.agent.query_router import QueryRouter
 from vikingbot.agent.subagent import SubagentManager
 from vikingbot.agent.tools import register_default_tools
 from vikingbot.agent.tools.registry import ToolRegistry
@@ -564,6 +565,31 @@ class AgentLoop:
         finally:
             if request_client is not None:
                 await request_client.close()
+
+    @staticmethod
+    def _readonly_prompt_history(
+        session: Session,
+        *,
+        provider_name: str | None = None,
+        max_messages: int = 4,
+    ) -> list[dict[str, Any]]:
+        """Return a small local follow-up window without loading OpenViking memory."""
+        if max_messages <= 0:
+            return []
+
+        history = session.get_history(max_messages=max_messages, provider_name=provider_name)
+        safe_history: list[dict[str, Any]] = []
+        for message in history:
+            if not isinstance(message, dict):
+                continue
+            role = message.get("role")
+            if role not in {"user", "assistant"}:
+                continue
+            content = message.get("content")
+            if not isinstance(content, str) or not content.strip():
+                continue
+            safe_history.append({"role": role, "content": content})
+        return safe_history
 
     async def _submit_openviking_session(
         self,
@@ -1316,10 +1342,10 @@ class AgentLoop:
             )
 
             # Build initial messages (use OpenViking session context when enabled)
+            provider_name = self.config.get_provider_name(self.model) if self.config else None
             if resource_only_access:
-                history = []
+                history = self._readonly_prompt_history(session, provider_name=provider_name)
             else:
-                provider_name = self.config.get_provider_name(self.model) if self.config else None
                 history = await self._build_prompt_history(
                     session,
                     provider_name=provider_name,
@@ -1346,6 +1372,7 @@ class AgentLoop:
                 resource_only_access=resource_only_access,
             )
             if resource_only_access:
+                query_route = QueryRouter().classify(msg.content)
                 messages.append(
                     {
                         "role": "system",
@@ -1360,6 +1387,12 @@ class AgentLoop:
                             "If asked to do any of those actions, refuse briefly and offer to "
                             "answer questions using the resource library instead."
                         ),
+                    }
+                )
+                messages.append(
+                    {
+                        "role": "system",
+                        "content": query_route.to_system_message(),
                     }
                 )
             relevant_memories = message_context.latest_relevant_memories

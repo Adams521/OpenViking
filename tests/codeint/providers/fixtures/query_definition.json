@@ -1,0 +1,31 @@
+{
+  "results": [
+    {
+      "node": {
+        "kind": "class",
+        "name": "CodegraphProvider",
+        "qualifiedName": "openviking.codeint.providers.codegraph.CodegraphProvider",
+        "filePath": "{workspace}/openviking/codeint/providers/codegraph.py",
+        "language": "python",
+        "lineStart": 71,
+        "lineEnd": 267
+      },
+      "score": 1.0
+    },
+    {
+      "node": {
+        "kind": "test",
+        "name": "test_CodegraphProvider_reference",
+        "qualifiedName": "tests.test_CodegraphProvider_reference",
+        "filePath": "{workspace}/tests/codeint/test_provider_codegraph.py",
+        "language": "python",
+        "lineStart": 1,
+        "lineEnd": 1
+      },
+      "score": 0.25
+    }
+  ],
+  "raw": {
+    "metadataPath": "{workspace}/../../metadata.json"
+  }
+}

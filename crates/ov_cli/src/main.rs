@@ -262,6 +262,139 @@ enum AttrsCommands {
     },
 }
 
+#[derive(Subcommand)]
+pub(crate) enum CodeCommands {
+    /// Show code intelligence readiness for a resource
+    Status {
+        /// Resource URI under viking://resources/...
+        #[arg(value_name = "resource-uri")]
+        resource_uri: String,
+    },
+    /// Search provider-neutral code symbols
+    Symbols {
+        /// Resource URI under viking://resources/...
+        #[arg(value_name = "resource-uri")]
+        resource_uri: String,
+        /// Symbol query text
+        #[arg(long, value_name = "text")]
+        query: String,
+        /// Optional symbol kind filter
+        #[arg(long, value_name = "kind")]
+        kind: Option<String>,
+        /// Maximum symbols to return
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=100), value_name = "n")]
+        limit: Option<u32>,
+        /// Do not include service-provided snippets
+        #[arg(long = "no-snippets")]
+        no_snippets: bool,
+    },
+    /// Find provider-neutral symbol definitions
+    Definition {
+        /// Resource URI under viking://resources/...
+        #[arg(value_name = "resource-uri")]
+        resource_uri: String,
+        /// Symbol name to resolve
+        #[arg(long, value_name = "name")]
+        symbol: String,
+        /// Optional symbol kind filter
+        #[arg(long, value_name = "kind")]
+        kind: Option<String>,
+        /// Maximum definitions to return
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=50), value_name = "n")]
+        limit: Option<u32>,
+        /// Do not include service-provided snippets
+        #[arg(long = "no-snippets")]
+        no_snippets: bool,
+    },
+    /// Find callers of a symbol
+    Callers {
+        /// Resource URI under viking://resources/...
+        #[arg(value_name = "resource-uri")]
+        resource_uri: String,
+        /// Symbol name to inspect
+        #[arg(long, value_name = "name")]
+        symbol: String,
+        /// Optional symbol kind filter
+        #[arg(long, value_name = "kind")]
+        kind: Option<String>,
+        /// Maximum graph nodes to return
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=30), value_name = "n")]
+        limit: Option<u32>,
+        /// Traversal depth
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=10), value_name = "n")]
+        depth: Option<u32>,
+        /// Do not include service-provided snippets
+        #[arg(long = "no-snippets")]
+        no_snippets: bool,
+    },
+    /// Find callees of a symbol
+    Callees {
+        /// Resource URI under viking://resources/...
+        #[arg(value_name = "resource-uri")]
+        resource_uri: String,
+        /// Symbol name to inspect
+        #[arg(long, value_name = "name")]
+        symbol: String,
+        /// Optional symbol kind filter
+        #[arg(long, value_name = "kind")]
+        kind: Option<String>,
+        /// Maximum graph nodes to return
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=30), value_name = "n")]
+        limit: Option<u32>,
+        /// Traversal depth
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=10), value_name = "n")]
+        depth: Option<u32>,
+        /// Do not include service-provided snippets
+        #[arg(long = "no-snippets")]
+        no_snippets: bool,
+    },
+    /// Find impact graph for a symbol
+    Impact {
+        /// Resource URI under viking://resources/...
+        #[arg(value_name = "resource-uri")]
+        resource_uri: String,
+        /// Symbol name to inspect
+        #[arg(long, value_name = "name")]
+        symbol: String,
+        /// Optional symbol kind filter
+        #[arg(long, value_name = "kind")]
+        kind: Option<String>,
+        /// Maximum impact nodes to return
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=50), value_name = "n")]
+        limit: Option<u32>,
+        /// Traversal depth
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=10), value_name = "n")]
+        depth: Option<u32>,
+        /// Do not include service-provided snippets
+        #[arg(long = "no-snippets")]
+        no_snippets: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum CodegraphCommands {
+    /// Resolve the OV-managed active Codegraph workspace for a resource
+    Workspace {
+        /// Resource URI under viking://resources/...
+        #[arg(value_name = "resource-uri")]
+        resource_uri: String,
+    },
+    /// Execute a readonly native Codegraph command against the OV-managed workspace
+    Exec {
+        /// Resource URI under viking://resources/...
+        #[arg(value_name = "resource-uri")]
+        resource_uri: String,
+        /// Native Codegraph args after --
+        #[arg(
+            value_name = "codegraph-native-args",
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            num_args = 1..
+        )]
+        native_args: Vec<String>,
+    },
+}
+
 // Commands are organized with category tags in their doc comments.
 //
 // # Command Tagging System
@@ -367,7 +500,12 @@ enum Commands {
         #[arg(long, value_name = "seconds", help_heading = "Common options")]
         timeout: Option<f64>,
         /// Parent skill root URI (e.g. viking://agent/skills); defaults to user-private skills
-        #[arg(short = 'p', long = "parent-auto-create", value_name = "uri", help_heading = "Skill options")]
+        #[arg(
+            short = 'p',
+            long = "parent-auto-create",
+            value_name = "uri",
+            help_heading = "Skill options"
+        )]
         parent: Option<String>,
         #[command(flatten)]
         upload_options: UploadCliOptions,
@@ -788,6 +926,17 @@ enum Commands {
         /// Viking URI
         #[arg(value_name = "uri")]
         uri: String,
+    },
+    /// [Data] Query stable code intelligence evidence
+    Code {
+        #[command(subcommand)]
+        action: CodeCommands,
+    },
+    /// [Data] Trusted local native Codegraph diagnostics
+    #[command(hide = true)]
+    Codegraph {
+        #[command(subcommand)]
+        action: CodegraphCommands,
     },
     /// [Experimental][Data] Create relation links from one URI to one or more targets
     Link {
@@ -1650,7 +1799,8 @@ impl Commands {
                     ),
             } | Commands::Skills {
                 action: SkillCommands::Validate { .. },
-            } | Commands::Version
+            } | Commands::Codegraph { .. }
+                | Commands::Version
         )
     }
 }
@@ -2005,7 +2155,16 @@ fn allows_plain_help_as_user_input(command: &str) -> bool {
 fn is_plain_help_group(command: &str) -> bool {
     matches!(
         command,
-        "config" | "task" | "admin" | "system" | "session" | "privacy" | "observer" | "skills"
+        "config"
+            | "task"
+            | "admin"
+            | "system"
+            | "session"
+            | "privacy"
+            | "observer"
+            | "skills"
+            | "code"
+            | "codegraph"
     )
 }
 
@@ -2195,6 +2354,7 @@ fn is_top_level_server_command(command: &str) -> bool {
             | "status"
             | "health"
             | "reindex"
+            | "code"
     )
 }
 
@@ -2855,6 +3015,19 @@ async fn main() {
             }
         },
         Commands::Relations { uri } => handlers::handle_relations(uri, ctx).await,
+        Commands::Code { action } => {
+            let client = ctx.get_client();
+            commands::code::run(&client, action, ctx.output_format, ctx.compact).await
+        }
+        Commands::Codegraph { action } => {
+            commands::codegraph::run(
+                action,
+                ctx.config.account.as_deref(),
+                ctx.output_format,
+                ctx.compact,
+            )
+            .await
+        }
         Commands::Link {
             from_uri,
             to_uris,
@@ -3185,11 +3358,12 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        Cli, CliContext, Commands, ConfigAddTarget, ConfigCommands, LanguageGateAction,
-        PrivacyCommands, SkillCommands, UploadCliOptions, find_command_index, first_command_token,
-        is_language_command_request, language_command_can_run_picker, language_gate_action,
-        language_required_message, legacy_upload_option_error, plain_help_misuse,
-        pre_parse_requires_cli_config_file, preprocess_cli_args, preprocess_privacy_args,
+        Cli, CliContext, CodeCommands, CodegraphCommands, Commands, ConfigAddTarget,
+        ConfigCommands, LanguageGateAction, PrivacyCommands, SkillCommands, UploadCliOptions,
+        find_command_index, first_command_token, is_language_command_request,
+        language_command_can_run_picker, language_gate_action, language_required_message,
+        legacy_upload_option_error, plain_help_misuse, pre_parse_requires_cli_config_file,
+        preprocess_cli_args, preprocess_privacy_args,
     };
     use crate::config::{Config, DEFAULT_CUSTOM_URL};
     use crate::output::OutputFormat;
@@ -3474,6 +3648,9 @@ mod tests {
             &["ov", "system", "consistency"],
             &["ov", "system", "backend", "sync-status"],
             &["ov", "admin", "list-accounts"],
+            &["ov", "code"],
+            &["ov", "code", "status"],
+            &["ov", "code", "symbols"],
         ] {
             assert!(
                 pre_parse_requires_cli_config_file(&os_args(args)),
@@ -3516,6 +3693,7 @@ mod tests {
             "status",
             "health",
             "reindex",
+            "code",
         ] {
             assert!(
                 pre_parse_requires_cli_config_file(&os_args(&["ov", command])),
@@ -3588,6 +3766,12 @@ mod tests {
             &["ov", "skills", "remove"],
             &["ov", "skills", "rm"],
             &["ov", "skills", "delete"],
+            &["ov", "code", "status"],
+            &["ov", "code", "symbols"],
+            &["ov", "code", "definition"],
+            &["ov", "code", "callers"],
+            &["ov", "code", "callees"],
+            &["ov", "code", "impact"],
         ];
 
         for args in cases {
@@ -3859,9 +4043,10 @@ mod tests {
             .expect("skills remove --yes should parse");
         match remove.command {
             Commands::Skills {
-                action: SkillCommands::Remove {
-                    skills, yes, all, ..
-                },
+                action:
+                    SkillCommands::Remove {
+                        skills, yes, all, ..
+                    },
             } => {
                 assert_eq!(skills, vec!["foo", "bar"]);
                 assert!(yes);
@@ -3969,6 +4154,23 @@ mod tests {
             .expect("sudo task watch should still parse before runtime validation");
         assert!(watch.sudo);
         assert!(!watch.command.supports_sudo());
+
+        let code =
+            Cli::try_parse_from(["ov", "--sudo", "code", "status", "viking://resources/demo"])
+                .expect("sudo code status should parse before runtime validation");
+        assert!(code.sudo);
+        assert!(!code.command.supports_sudo());
+
+        let codegraph = Cli::try_parse_from([
+            "ov",
+            "--sudo",
+            "codegraph",
+            "workspace",
+            "viking://resources/demo",
+        ])
+        .expect("sudo codegraph workspace should parse before runtime validation");
+        assert!(codegraph.sudo);
+        assert!(!codegraph.command.supports_sudo());
     }
 
     #[test]
@@ -4147,12 +4349,292 @@ mod tests {
     }
 
     #[test]
+    fn cli_parses_code_status_command() {
+        let cli = Cli::try_parse_from(["ov", "code", "status", "viking://resources/demo"])
+            .expect("code status should parse");
+
+        match cli.command {
+            Commands::Code {
+                action: CodeCommands::Status { resource_uri },
+            } => assert_eq!(resource_uri, "viking://resources/demo"),
+            _ => panic!("expected code status command"),
+        }
+    }
+
+    #[test]
+    fn cli_parses_code_operation_commands() {
+        let symbols = Cli::try_parse_from([
+            "ov",
+            "--output",
+            "json",
+            "code",
+            "symbols",
+            "viking://resources/demo",
+            "--query",
+            "RoadHazard",
+            "--kind",
+            "function",
+            "--limit",
+            "10",
+            "--no-snippets",
+        ])
+        .expect("code symbols should parse");
+        assert_eq!(symbols.output, OutputFormat::Json);
+        match symbols.command {
+            Commands::Code {
+                action:
+                    CodeCommands::Symbols {
+                        resource_uri,
+                        query,
+                        kind,
+                        limit,
+                        no_snippets,
+                    },
+            } => {
+                assert_eq!(resource_uri, "viking://resources/demo");
+                assert_eq!(query, "RoadHazard");
+                assert_eq!(kind.as_deref(), Some("function"));
+                assert_eq!(limit, Some(10));
+                assert!(no_snippets);
+            }
+            _ => panic!("expected code symbols command"),
+        }
+
+        let definition = Cli::try_parse_from([
+            "ov",
+            "code",
+            "definition",
+            "viking://resources/demo",
+            "--symbol",
+            "BuildRoadHazardGroundProjectionContext",
+            "--kind",
+            "function",
+            "--limit",
+            "5",
+        ])
+        .expect("code definition should parse");
+        match definition.command {
+            Commands::Code {
+                action:
+                    CodeCommands::Definition {
+                        resource_uri,
+                        symbol,
+                        kind,
+                        limit,
+                        no_snippets,
+                    },
+            } => {
+                assert_eq!(resource_uri, "viking://resources/demo");
+                assert_eq!(symbol, "BuildRoadHazardGroundProjectionContext");
+                assert_eq!(kind.as_deref(), Some("function"));
+                assert_eq!(limit, Some(5));
+                assert!(!no_snippets);
+            }
+            _ => panic!("expected code definition command"),
+        }
+
+        for subcommand in ["callers", "callees", "impact"] {
+            let cli = Cli::try_parse_from([
+                "ov",
+                "code",
+                subcommand,
+                "viking://resources/demo",
+                "--symbol",
+                "BuildRoadHazardGroundProjectionContext",
+                "--kind",
+                "function",
+                "--limit",
+                "20",
+                "--depth",
+                "2",
+                "--no-snippets",
+            ])
+            .unwrap_or_else(|_| panic!("code {subcommand} should parse"));
+
+            match cli.command {
+                Commands::Code {
+                    action:
+                        CodeCommands::Callers {
+                            resource_uri,
+                            symbol,
+                            kind,
+                            limit,
+                            depth,
+                            no_snippets,
+                        }
+                        | CodeCommands::Callees {
+                            resource_uri,
+                            symbol,
+                            kind,
+                            limit,
+                            depth,
+                            no_snippets,
+                        }
+                        | CodeCommands::Impact {
+                            resource_uri,
+                            symbol,
+                            kind,
+                            limit,
+                            depth,
+                            no_snippets,
+                        },
+                } => {
+                    assert_eq!(resource_uri, "viking://resources/demo");
+                    assert_eq!(symbol, "BuildRoadHazardGroundProjectionContext");
+                    assert_eq!(kind.as_deref(), Some("function"));
+                    assert_eq!(limit, Some(20));
+                    assert_eq!(depth, Some(2));
+                    assert!(no_snippets);
+                }
+                _ => panic!("expected code graph operation command"),
+            }
+        }
+    }
+
+    #[test]
+    fn cli_parses_codegraph_workspace_and_exec_commands() {
+        let workspace =
+            Cli::try_parse_from(["ov", "codegraph", "workspace", "viking://resources/demo"])
+                .expect("codegraph workspace should parse");
+        match workspace.command {
+            Commands::Codegraph {
+                action: CodegraphCommands::Workspace { resource_uri },
+            } => assert_eq!(resource_uri, "viking://resources/demo"),
+            _ => panic!("expected codegraph workspace command"),
+        }
+
+        let exec = Cli::try_parse_from([
+            "ov",
+            "codegraph",
+            "exec",
+            "viking://resources/demo",
+            "--",
+            "callers",
+            "BuildRoadHazardGroundProjectionContext",
+            "-l",
+            "20",
+        ])
+        .expect("codegraph exec should preserve native hyphen flags after --");
+        match exec.command {
+            Commands::Codegraph {
+                action:
+                    CodegraphCommands::Exec {
+                        resource_uri,
+                        native_args,
+                    },
+            } => {
+                assert_eq!(resource_uri, "viking://resources/demo");
+                assert_eq!(
+                    native_args,
+                    vec![
+                        "callers".to_string(),
+                        "BuildRoadHazardGroundProjectionContext".to_string(),
+                        "-l".to_string(),
+                        "20".to_string()
+                    ]
+                );
+            }
+            _ => panic!("expected codegraph exec command"),
+        }
+
+        let allowed_flags = Cli::try_parse_from([
+            "ov",
+            "codegraph",
+            "exec",
+            "viking://resources/demo",
+            "--",
+            "files",
+            "--format",
+            "flat",
+            "--max-depth",
+            "3",
+        ])
+        .expect("codegraph exec should keep allowed native flags");
+        match allowed_flags.command {
+            Commands::Codegraph {
+                action: CodegraphCommands::Exec { native_args, .. },
+            } => assert_eq!(
+                native_args,
+                vec![
+                    "files".to_string(),
+                    "--format".to_string(),
+                    "flat".to_string(),
+                    "--max-depth".to_string(),
+                    "3".to_string()
+                ]
+            ),
+            _ => panic!("expected codegraph exec command"),
+        }
+    }
+
+    #[test]
+    fn cli_rejects_codegraph_out_of_scope_subcommands() {
+        for subcommand in [
+            "status",
+            "references",
+            "outline",
+            "reindex",
+            "build",
+            "sync",
+            "native",
+        ] {
+            assert!(
+                Cli::try_parse_from(["ov", "codegraph", subcommand, "viking://resources/demo"])
+                    .is_err(),
+                "codegraph {subcommand} must stay out of scope"
+            );
+        }
+    }
+
+    #[test]
+    fn codegraph_does_not_require_active_ovcli_config_gate() {
+        for args in [
+            &["ov", "codegraph"][..],
+            &["ov", "codegraph", "workspace"],
+            &["ov", "codegraph", "workspace", "viking://resources/demo"],
+            &[
+                "ov",
+                "codegraph",
+                "exec",
+                "viking://resources/demo",
+                "--",
+                "status",
+            ],
+        ] {
+            assert!(
+                !pre_parse_requires_cli_config_file(&os_args(args)),
+                "{args:?} should not require ovcli.conf before Clap parsing"
+            );
+        }
+
+        let cli = Cli::try_parse_from(["ov", "codegraph", "workspace", "viking://resources/demo"])
+            .expect("codegraph workspace should parse");
+        assert!(!cli.command.requires_cli_config_file());
+    }
+
+    #[test]
+    fn cli_rejects_code_commands_without_required_query_or_symbol() {
+        assert!(Cli::try_parse_from(["ov", "code", "symbols", "viking://resources/demo"]).is_err());
+        for subcommand in ["definition", "callers", "callees", "impact"] {
+            assert!(
+                Cli::try_parse_from(["ov", "code", subcommand, "viking://resources/demo"]).is_err(),
+                "code {subcommand} without --symbol should fail"
+            );
+        }
+    }
+
+    #[test]
     fn plain_help_is_rejected_for_top_level_group_and_structured_leaf_commands() {
         for (args, expected_help) in [
             (vec!["ov", "help"], "ov --help"),
             (vec!["ov", "config", "help"], "ov config --help"),
             (vec!["ov", "task", "help"], "ov task --help"),
             (vec!["ov", "admin", "help"], "ov admin --help"),
+            (vec!["ov", "code", "help"], "ov code --help"),
+            (
+                vec!["ov", "code", "status", "help"],
+                "ov code status --help",
+            ),
             (vec!["ov", "ls", "help"], "ov ls --help"),
             (vec!["ov", "tree", "help"], "ov tree --help"),
             (vec!["ov", "read", "help"], "ov read --help"),

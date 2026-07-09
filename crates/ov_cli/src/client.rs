@@ -62,7 +62,11 @@ pub struct SnapshotRestoreReq {
 
 pub enum SnapshotShowResult {
     Metadata(Value),
-    Blob { oid: String, size: u64, bytes: Vec<u8> },
+    Blob {
+        oid: String,
+        size: u64,
+        bytes: Vec<u8>,
+    },
 }
 
 // ============ HttpClient ============
@@ -305,6 +309,137 @@ impl HttpClient {
             "wait": wait,
         });
         self.post("/api/v1/content/reindex", &body).await
+    }
+
+    pub async fn code_status(&self, resource_uri: &str) -> Result<serde_json::Value> {
+        let params = vec![("resource_uri".to_string(), resource_uri.to_string())];
+        self.get("/api/v1/code-intelligence/status", &params).await
+    }
+
+    pub async fn code_symbols(
+        &self,
+        resource_uri: &str,
+        query: &str,
+        kind: Option<&str>,
+        limit: Option<u32>,
+        include_snippets: bool,
+    ) -> Result<serde_json::Value> {
+        let body = Self::build_code_operation_body(
+            resource_uri,
+            Some(query),
+            None,
+            kind,
+            limit,
+            None,
+            include_snippets,
+        );
+        self.post("/api/v1/code-intelligence/symbols", &body).await
+    }
+
+    pub async fn code_definition(
+        &self,
+        resource_uri: &str,
+        symbol: &str,
+        kind: Option<&str>,
+        limit: Option<u32>,
+        include_snippets: bool,
+    ) -> Result<serde_json::Value> {
+        let body = Self::build_code_operation_body(
+            resource_uri,
+            None,
+            Some(symbol),
+            kind,
+            limit,
+            None,
+            include_snippets,
+        );
+        self.post("/api/v1/code-intelligence/definition", &body)
+            .await
+    }
+
+    pub async fn code_callers(
+        &self,
+        resource_uri: &str,
+        symbol: &str,
+        kind: Option<&str>,
+        limit: Option<u32>,
+        depth: Option<u32>,
+        include_snippets: bool,
+    ) -> Result<serde_json::Value> {
+        let body = Self::build_code_operation_body(
+            resource_uri,
+            None,
+            Some(symbol),
+            kind,
+            limit,
+            depth,
+            include_snippets,
+        );
+        self.post("/api/v1/code-intelligence/callers", &body).await
+    }
+
+    pub async fn code_callees(
+        &self,
+        resource_uri: &str,
+        symbol: &str,
+        kind: Option<&str>,
+        limit: Option<u32>,
+        depth: Option<u32>,
+        include_snippets: bool,
+    ) -> Result<serde_json::Value> {
+        let body = Self::build_code_operation_body(
+            resource_uri,
+            None,
+            Some(symbol),
+            kind,
+            limit,
+            depth,
+            include_snippets,
+        );
+        self.post("/api/v1/code-intelligence/callees", &body).await
+    }
+
+    pub async fn code_impact(
+        &self,
+        resource_uri: &str,
+        symbol: &str,
+        kind: Option<&str>,
+        limit: Option<u32>,
+        depth: Option<u32>,
+        include_snippets: bool,
+    ) -> Result<serde_json::Value> {
+        let body = Self::build_code_operation_body(
+            resource_uri,
+            None,
+            Some(symbol),
+            kind,
+            limit,
+            depth,
+            include_snippets,
+        );
+        self.post("/api/v1/code-intelligence/impact", &body).await
+    }
+
+    fn build_code_operation_body(
+        resource_uri: &str,
+        query: Option<&str>,
+        symbol: Option<&str>,
+        kind: Option<&str>,
+        limit: Option<u32>,
+        depth: Option<u32>,
+        include_snippets: bool,
+    ) -> Value {
+        let mut body = serde_json::json!({
+            "resource_uri": resource_uri,
+            "query": query,
+            "symbol": symbol,
+            "kind": kind,
+            "limit": limit,
+            "depth": depth,
+            "include_snippets": include_snippets,
+        });
+        compact_request_body(&mut body);
+        body
     }
 
     pub async fn consistency(&self, uri: &str) -> Result<serde_json::Value> {
@@ -1571,8 +1706,11 @@ impl HttpClient {
     }
 
     pub async fn snapshot_ignore_set(&self, content: &str) -> Result<Value> {
-        self.put("/api/v1/snapshot/ignore", &serde_json::json!({ "content": content }))
-            .await
+        self.put(
+            "/api/v1/snapshot/ignore",
+            &serde_json::json!({ "content": content }),
+        )
+        .await
     }
 
     pub async fn snapshot_ignore_delete(&self) -> Result<Value> {
@@ -1583,8 +1721,10 @@ impl HttpClient {
         &self,
         target_ref: &str,
         path: Option<&str>,
-    ) -> Result<SnapshotShowResult> {        let url = format!("{}/api/v1/snapshot/show", self.base.base_url);
-        let mut query: Vec<(String, String)> = vec![("target_ref".to_string(), target_ref.to_string())];
+    ) -> Result<SnapshotShowResult> {
+        let url = format!("{}/api/v1/snapshot/show", self.base.base_url);
+        let mut query: Vec<(String, String)> =
+            vec![("target_ref".to_string(), target_ref.to_string())];
         if let Some(p) = path {
             query.push(("path".to_string(), p.to_string()));
         }
@@ -1607,7 +1747,10 @@ impl HttpClient {
             .unwrap_or("")
             .to_string();
 
-        if path.is_some() && status.is_success() && content_type.starts_with("application/octet-stream") {
+        if path.is_some()
+            && status.is_success()
+            && content_type.starts_with("application/octet-stream")
+        {
             let oid = response
                 .headers()
                 .get("x-snapshot-oid")
@@ -1825,6 +1968,114 @@ mod tests {
         assert!(request.starts_with("GET /api/v1/fs/tree?"));
         assert!(!request.contains("tz="));
         assert!(!request.contains("include_mod_time_iso="));
+    }
+
+    #[tokio::test]
+    async fn code_status_uses_stable_status_endpoint() {
+        let (base_url, request_rx) = spawn_request_capture_server().await;
+        let client = HttpClient::new(base_url, None, None, None, None, 5.0, false, None);
+
+        client
+            .code_status("viking://resources/demo")
+            .await
+            .expect("code status request should succeed");
+
+        let request = request_rx.await.expect("request should be captured");
+        assert!(request.starts_with("GET /api/v1/code-intelligence/status?"));
+        assert!(request.contains("resource_uri=viking%3A%2F%2Fresources%2Fdemo"));
+        assert!(!request.contains(".codegraph"));
+    }
+
+    #[tokio::test]
+    async fn code_operation_methods_use_stable_endpoints_and_compact_bodies() {
+        let cases = [
+            ("symbols", "/api/v1/code-intelligence/symbols"),
+            ("definition", "/api/v1/code-intelligence/definition"),
+            ("callers", "/api/v1/code-intelligence/callers"),
+            ("callees", "/api/v1/code-intelligence/callees"),
+            ("impact", "/api/v1/code-intelligence/impact"),
+        ];
+
+        for (operation, path) in cases {
+            let (base_url, request_rx) = spawn_request_capture_server().await;
+            let client = HttpClient::new(base_url, None, None, None, None, 5.0, false, None);
+            match operation {
+                "symbols" => {
+                    client
+                        .code_symbols(
+                            "viking://resources/demo",
+                            "RoadHazard",
+                            Some("function"),
+                            Some(10),
+                            false,
+                        )
+                        .await
+                }
+                "definition" => {
+                    client
+                        .code_definition(
+                            "viking://resources/demo",
+                            "BuildRoadHazardGroundProjectionContext",
+                            Some("function"),
+                            Some(5),
+                            true,
+                        )
+                        .await
+                }
+                "callers" => {
+                    client
+                        .code_callers(
+                            "viking://resources/demo",
+                            "BuildRoadHazardGroundProjectionContext",
+                            None,
+                            Some(10),
+                            Some(2),
+                            false,
+                        )
+                        .await
+                }
+                "callees" => {
+                    client
+                        .code_callees(
+                            "viking://resources/demo",
+                            "BuildRoadHazardGroundProjectionContext",
+                            None,
+                            Some(10),
+                            Some(2),
+                            false,
+                        )
+                        .await
+                }
+                "impact" => {
+                    client
+                        .code_impact(
+                            "viking://resources/demo",
+                            "BuildRoadHazardGroundProjectionContext",
+                            Some("function"),
+                            Some(20),
+                            Some(3),
+                            false,
+                        )
+                        .await
+                }
+                _ => unreachable!(),
+            }
+            .expect("code operation request should succeed");
+
+            let request = request_rx.await.expect("request should be captured");
+            assert!(
+                request.starts_with(&format!("POST {path} ")),
+                "{operation} sent unexpected request: {request}"
+            );
+            assert!(request.contains(r#""resource_uri":"viking://resources/demo""#));
+            assert!(request.contains(r#""include_snippets":"#));
+            assert!(!request.contains(r#""kind":null"#));
+            assert!(!request.contains(r#""depth":null"#));
+            assert!(!request.contains(r#""query":null"#));
+            assert!(!request.contains(r#""symbol":null"#));
+            assert!(!request.contains("workspace"));
+            assert!(!request.contains(".codegraph"));
+        }
     }
 
     #[tokio::test]

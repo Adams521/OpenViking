@@ -1,0 +1,87 @@
+"""Code intelligence models and services."""
+
+from .index_service import (
+    CodeIndexBuildLock,
+    CodeIndexLifecycleError,
+    CodeIndexLockRequiredError,
+    CodeIndexPromotionError,
+    CodeIndexService,
+    CodeIndexWorkspaceLayout,
+)
+from .lifecycle import CodeIndexBuildLifecycle
+from .models import (
+    CodeIndexFallback,
+    CodeIndexLastError,
+    CodeIndexStatus,
+    CodeIntelligenceConfig,
+    CodeIntelligenceProviderName,
+    ExternalCodeIndexStatus,
+    InternalCodeIndexMetadata,
+    normalize_code_intelligence_config,
+    sanitize_code_index_last_error,
+    sanitize_code_index_metadata,
+    sanitize_code_index_status,
+)
+from .path_mapping import (
+    CodeEvidenceBudgetPolicy,
+    CodeEvidencePathMapper,
+    MappedEvidenceLocation,
+    truncate_snippet_lines,
+    validate_strict_resource_uri,
+)
+from .service import (
+    CodeIntelligenceService,
+    CodeOperation,
+    CodeOperationEdge,
+    CodeOperationLocation,
+    CodeOperationNode,
+    CodeOperationRequest,
+    CodeOperationResult,
+    CodeOperationStatus,
+)
+from .snapshot import (
+    ResourceSnapshotBuilder,
+    SnapshotMaterializationError,
+    SourceManifest,
+    SourceManifestEntry,
+    SourceSnapshotResult,
+)
+
+__all__ = [
+    "CodeIndexBuildLock",
+    "CodeIndexBuildLifecycle",
+    "CodeIndexFallback",
+    "CodeIndexLastError",
+    "CodeIndexLifecycleError",
+    "CodeIndexLockRequiredError",
+    "CodeIndexPromotionError",
+    "CodeIndexService",
+    "CodeIndexStatus",
+    "CodeIndexWorkspaceLayout",
+    "CodeEvidenceBudgetPolicy",
+    "CodeEvidencePathMapper",
+    "CodeIntelligenceConfig",
+    "CodeIntelligenceProviderName",
+    "CodeIntelligenceService",
+    "CodeOperation",
+    "CodeOperationEdge",
+    "CodeOperationLocation",
+    "CodeOperationNode",
+    "CodeOperationRequest",
+    "CodeOperationResult",
+    "CodeOperationStatus",
+    "ExternalCodeIndexStatus",
+    "InternalCodeIndexMetadata",
+    "MappedEvidenceLocation",
+    "ResourceSnapshotBuilder",
+    "SnapshotMaterializationError",
+    "SourceManifest",
+    "SourceManifestEntry",
+    "SourceSnapshotResult",
+    "normalize_code_intelligence_config",
+    "sanitize_code_index_last_error",
+    "sanitize_code_index_metadata",
+    "sanitize_code_index_status",
+    "truncate_snippet_lines",
+    "validate_strict_resource_uri",
+]

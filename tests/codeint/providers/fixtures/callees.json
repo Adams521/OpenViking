@@ -1,0 +1,25 @@
+{
+  "symbol": {
+    "kind": "method",
+    "name": "build_for_resource",
+    "qualifiedName": "openviking.codeint.lifecycle.CodeIndexBuildLifecycle.build_for_resource",
+    "filePath": "{workspace}/openviking/codeint/lifecycle.py",
+    "language": "python",
+    "lineStart": 54,
+    "lineEnd": 149
+  },
+  "callees": [
+    {
+      "node": {
+        "kind": "method",
+        "name": "build",
+        "qualifiedName": "openviking.codeint.providers.codegraph.CodegraphProvider.build",
+        "filePath": "{workspace}/openviking/codeint/providers/codegraph.py",
+        "language": "python",
+        "lineStart": 179,
+        "lineEnd": 242
+      },
+      "score": 0.92
+    }
+  ]
+}

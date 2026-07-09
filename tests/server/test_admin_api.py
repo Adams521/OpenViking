@@ -7,6 +7,8 @@ import asyncio
 import hashlib
 import json
 import uuid
+from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -15,6 +17,12 @@ from fastapi import FastAPI
 from fastapi import Request as FastAPIRequest
 from fastapi.responses import JSONResponse
 
+from openviking.codeint import (
+    CodeIndexLastError,
+    CodeIndexService,
+    CodeIndexStatus,
+    InternalCodeIndexMetadata,
+)
 from openviking.pyagfs.exceptions import AGFSNotFoundError
 from openviking.server.api_keys import APIKeyManager
 from openviking.server.app import create_app
@@ -205,6 +213,111 @@ def trusted_headers(
     return headers
 
 
+def _assert_admin_codeint_payload_is_safe(value: object) -> None:
+    dumped = json.dumps(value, ensure_ascii=False, sort_keys=True)
+    folded = dumped.casefold()
+    for forbidden in (
+        "/home/",
+        "/tmp/openviking-upload",
+        "/var/lib/openviking",
+        ".codegraph",
+        "active/workspace",
+        "metadata.json",
+        "build.lock",
+        "workspace_path",
+        "index_path",
+        "source_fingerprint",
+        "resource_revision",
+        "stdout",
+        "stderr",
+        "Traceback",
+        '{"native"',
+    ):
+        assert forbidden not in dumped
+    for forbidden in (
+        "sk-live",
+        "secret",
+        "token",
+        "password",
+        "bearer",
+        "api_key",
+        "api-key",
+        "x.codegraph",
+        "%2ecodegraph",
+        "active/workspace",
+        ".codegraph",
+        "traceback",
+        "stdout",
+        "stderr",
+    ):
+        assert forbidden not in folded
+
+
+def _write_failed_code_index_status(index_service: CodeIndexService, *, account_id: str) -> None:
+    layout = index_service.create_workspace_layout("viking://resources/demo", account_id=account_id)
+    checked_at = datetime(2026, 7, 9, tzinfo=timezone.utc)
+    lock = index_service.acquire_build_lock(layout, blocking=False)
+    try:
+        index_service.write_metadata_atomic(
+            layout,
+            InternalCodeIndexMetadata(
+                resource_uri=layout.resource_uri,
+                account_id=layout.account_id,
+                status=CodeIndexStatus.FAILED,
+                provider_version="sk-live-SECRET123",
+                schema_version="TOKEN-ABC",
+                capabilities=["symbols", "SECRET_CAP", "X.CODEGRAPH", "api_key"],
+                checked_at=checked_at,
+                last_error=CodeIndexLastError(
+                    code="/home/adams/raw-error-code",
+                    summary=(
+                        "Traceback: /home/adams/work/OpenViking failed; "
+                        "STDERR={\"native\":\"/tmp/openviking-upload/source.zip\"}; "
+                        "workspace=/var/lib/openviking/code_indexes/acct/resource/"
+                        "active/workspace/.codegraph metadata.json build.lock "
+                        "encoded=%252Ecodegraph%252Factive%252Fworkspace"
+                    ),
+                    occurred_at=checked_at,
+                ),
+                workspace_path=str(layout.active_workspace),
+                index_path=str(layout.active_workspace / ".codegraph"),
+                source_fingerprint="sha256:source",
+                resource_revision="rev-internal",
+            ),
+            lock=lock,
+        )
+    finally:
+        lock.release()
+
+
+def _write_ready_code_index_status(index_service: CodeIndexService, *, account_id: str) -> None:
+    layout = index_service.create_workspace_layout("viking://resources/demo", account_id=account_id)
+    layout.active_workspace.mkdir(parents=True, exist_ok=True)
+    (layout.active_workspace / ".codegraph").mkdir()
+    checked_at = datetime(2026, 7, 9, tzinfo=timezone.utc)
+    lock = index_service.acquire_build_lock(layout, blocking=False)
+    try:
+        index_service.write_metadata_atomic(
+            layout,
+            InternalCodeIndexMetadata(
+                resource_uri=layout.resource_uri,
+                account_id=layout.account_id,
+                status=CodeIndexStatus.READY,
+                provider_version="sk-live-SECRET123",
+                schema_version="TOKEN-ABC",
+                capabilities=["symbols", "SECRET_CAP", "X.CODEGRAPH", "api_key"],
+                checked_at=checked_at,
+                workspace_path=str(layout.active_workspace),
+                index_path=str(layout.active_workspace / ".codegraph"),
+                source_fingerprint="sha256:source",
+                resource_revision="rev-internal",
+            ),
+            lock=lock,
+        )
+    finally:
+        lock.release()
+
+
 async def _agfs_exists(service: OpenVikingService, path: str) -> bool:
     try:
         await service.viking_fs._async_agfs.stat(path)
@@ -246,6 +359,83 @@ async def _wait_for_task(client: httpx.AsyncClient, task_id: str) -> dict:
             return task
         await asyncio.sleep(0.01)
     raise AssertionError(f"Task {task_id} did not finish")
+
+
+async def test_admin_code_intelligence_status_is_authorized_resource_scoped_and_safe(tmp_path):
+    app = _build_lightweight_admin_test_app()
+    await app.state.api_key_manager.load()
+    index_service = CodeIndexService(code_index_root=tmp_path / "code_indexes")
+    _write_failed_code_index_status(index_service, account_id="acct")
+    app.state.fake_service.code_intelligence = SimpleNamespace(index_service=index_service)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        resp = await client.get(
+            "/api/v1/admin/code-intelligence/status",
+            params={"resource_uri": "viking://resources/demo", "account_id": "acct"},
+            headers=root_headers(),
+        )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "ok"
+    result = body["result"]
+    assert result["resource_uri"] == "viking://resources/demo"
+    assert result["status"] == "failed"
+    assert result["provider"] == "codegraph"
+    assert result.get("provider_version") is None
+    assert result.get("schema_version") is None
+    assert result["capabilities"] == ["symbols"]
+    assert result["last_error"]["code"] == "provider_build_failed"
+    assert "OpenViking search/read remain available" in result["last_error"]["summary"]
+    assert result["warnings"]
+    assert "workspace_path" not in result
+    assert "index_path" not in result
+    _assert_admin_codeint_payload_is_safe(body)
+
+
+async def test_admin_code_intelligence_ready_status_redacts_provider_metadata_poison(tmp_path):
+    app = _build_lightweight_admin_test_app()
+    await app.state.api_key_manager.load()
+    index_service = CodeIndexService(code_index_root=tmp_path / "code_indexes")
+    _write_ready_code_index_status(index_service, account_id="acct")
+    app.state.fake_service.code_intelligence = SimpleNamespace(index_service=index_service)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        resp = await client.get(
+            "/api/v1/admin/code-intelligence/status",
+            params={"resource_uri": "viking://resources/demo", "account_id": "acct"},
+            headers=root_headers(),
+        )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "ok"
+    result = body["result"]
+    assert result["resource_uri"] == "viking://resources/demo"
+    assert result["status"] == "ready"
+    assert result.get("provider_version") is None
+    assert result.get("schema_version") is None
+    assert result["capabilities"] == ["symbols"]
+    _assert_admin_codeint_payload_is_safe(body)
+
+
+async def test_admin_code_intelligence_status_requires_admin_auth(tmp_path):
+    app = _build_lightweight_admin_test_app()
+    await app.state.api_key_manager.load()
+    index_service = CodeIndexService(code_index_root=tmp_path / "code_indexes")
+    _write_failed_code_index_status(index_service, account_id="acct")
+    app.state.fake_service.code_intelligence = SimpleNamespace(index_service=index_service)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        resp = await client.get(
+            "/api/v1/admin/code-intelligence/status",
+            params={"resource_uri": "viking://resources/demo", "account_id": "acct"},
+        )
+
+    assert resp.status_code in {401, 403}
 
 
 # ---- Account CRUD ----

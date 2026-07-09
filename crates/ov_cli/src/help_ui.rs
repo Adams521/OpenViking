@@ -75,7 +75,7 @@ const FILESYSTEM: &[HelpCommand] =
     help_commands!["ls", "tree", "mkdir", "rm", "mv", "stat", "attrs", "get"];
 
 const SEARCH_CONTEXT: &[HelpCommand] = help_commands![
-    "find", "search", "grep", "glob", "abstract", "overview", "read"
+    "find", "search", "grep", "glob", "code", "abstract", "overview", "read"
 ];
 
 const CONFIG_STATUS: &[HelpCommand] = help_commands![
@@ -703,6 +703,28 @@ const COMMAND_HELP_SPECS: &[CommandHelpSpec] = &[
         next_steps: &[HelpItem {
             label: "ov privacy <subcommand> --help",
             description: "Show exact arguments for a privacy operation.",
+        }],
+    },
+    CommandHelpSpec {
+        path: &["code"],
+        purpose: "Query stable provider-neutral Code Intelligence V1 status and evidence for a resource.",
+        examples: &[
+            HelpItem {
+                label: "ov code status viking://resources/demo",
+                description: "Show code intelligence readiness and fallback metadata.",
+            },
+            HelpItem {
+                label: "ov code symbols viking://resources/demo --query RoadHazard --limit 10",
+                description: "Search code symbols through the OpenViking HTTP contract.",
+            },
+            HelpItem {
+                label: "ov --output json code callers viking://resources/demo --symbol BuildContext",
+                description: "Emit machine-readable provider-neutral graph evidence.",
+            },
+        ],
+        next_steps: &[HelpItem {
+            label: "ov code <subcommand> --help",
+            description: "Show exact arguments for status, symbols, definition, callers, callees, or impact.",
         }],
     },
     CommandHelpSpec {

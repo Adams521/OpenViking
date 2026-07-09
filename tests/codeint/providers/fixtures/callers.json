@@ -1,0 +1,25 @@
+{
+  "symbol": {
+    "kind": "class",
+    "name": "CodegraphProvider",
+    "qualifiedName": "openviking.codeint.providers.codegraph.CodegraphProvider",
+    "filePath": "{workspace}/openviking/codeint/providers/codegraph.py",
+    "language": "python",
+    "lineStart": 71,
+    "lineEnd": 267
+  },
+  "callers": [
+    {
+      "node": {
+        "kind": "function",
+        "name": "test_build_runs_init_only_for_canonical_staging_workspace",
+        "qualifiedName": "tests.codeint.test_provider_codegraph.test_build_runs_init_only_for_canonical_staging_workspace",
+        "filePath": "{workspace}/tests/codeint/test_provider_codegraph.py",
+        "language": "python",
+        "lineStart": 322,
+        "lineEnd": 345
+      },
+      "score": 0.88
+    }
+  ]
+}

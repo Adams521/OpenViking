@@ -17,13 +17,13 @@ from openviking.parse.tree_builder import TreeBuilder
 from openviking.server.identity import RequestContext
 from openviking.storage import VikingDBManager
 from openviking.storage.errors import LockAcquisitionError
+from openviking.storage.internal_names import STORAGE_INTERNAL_ENTRY_NAMES
 from openviking.storage.transaction import (
     LOCK_TIMEOUT_DEFAULT,
     NO_LOCK,
     LockLease,
     OwnedLockLease,
 )
-from openviking.storage.internal_names import STORAGE_INTERNAL_ENTRY_NAMES
 from openviking.storage.viking_fs import LS_ALL_NODES, get_viking_fs
 from openviking.telemetry import get_current_telemetry
 from openviking.utils.embedding_utils import index_resource
@@ -171,6 +171,7 @@ class ResourceProcessor:
                         **kwargs,
                     )
                 result["source_path"] = parse_result.source_path or path
+                result["source_format"] = parse_result.source_format
                 result["meta"] = parse_result.meta
 
                 # Only abort when no temp content was produced at all.

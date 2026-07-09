@@ -30,6 +30,7 @@ from openviking.server.profile_middleware import create_profile_http_middleware
 from openviking.server.routers import (
     admin_router,
     bot_router,
+    code_intelligence_router,
     code_router,
     console_router,
     content_router,
@@ -529,6 +530,7 @@ def create_app(
     app.include_router(console_router)
     app.include_router(search_router)
     app.include_router(code_router)
+    app.include_router(code_intelligence_router)
     app.include_router(relations_router)
     app.include_router(privacy_configs_router)
     app.include_router(skills_router)

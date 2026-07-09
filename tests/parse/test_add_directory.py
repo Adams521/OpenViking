@@ -260,6 +260,7 @@ class TestDirectWriteFiles:
 
         assert result.parser_name == "DirectoryParser"
         assert result.temp_dir_path is not None
+        assert result.meta["code_index_supported"] is True
 
         uploaded_names = {uri.split("/")[-1] for uri in fake_fs.files}
         assert "main.py" in uploaded_names

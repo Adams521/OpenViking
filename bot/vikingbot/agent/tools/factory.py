@@ -6,6 +6,14 @@ from vikingbot.agent.tools.cron import CronTool
 from vikingbot.agent.tools.filesystem import EditFileTool, ListDirTool, ReadFileTool, WriteFileTool
 from vikingbot.agent.tools.image import ImageGenerationTool
 from vikingbot.agent.tools.message import MessageTool
+from vikingbot.agent.tools.ov_code import (
+    VikingCodeCalleesTool,
+    VikingCodeCallersTool,
+    VikingCodeDefinitionTool,
+    VikingCodeImpactTool,
+    VikingCodeStatusTool,
+    VikingCodeSymbolsTool,
+)
 from vikingbot.agent.tools.ov_file import (
     VikingAddResourceTool,
     VikingGlobTool,
@@ -100,6 +108,12 @@ def register_default_tools(
         registry.register(VikingSearchTool())
         registry.register(VikingGrepTool())
         registry.register(VikingGlobTool())
+        registry.register(VikingCodeStatusTool())
+        registry.register(VikingCodeSymbolsTool())
+        registry.register(VikingCodeDefinitionTool())
+        registry.register(VikingCodeCallersTool())
+        registry.register(VikingCodeCalleesTool())
+        registry.register(VikingCodeImpactTool())
         registry.register(VikingMemoryCommitTool())
         if not config.read_only:
             registry.register(VikingAddResourceTool())

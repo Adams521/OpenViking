@@ -16,6 +16,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
+from openviking.codeint.models import (
+    CodeIndexLastError,
+    CodeIndexStatus,
+    CodeIntelligenceConfig,
+    ExternalCodeIndexStatus,
+    normalize_code_intelligence_config,
+    sanitize_code_index_status,
+)
+from openviking.codeint.observability import observe_code_index_build_terminal_failure
 from openviking.core.content_targets import ContentTargetSpec
 from openviking.core.uri_validation import validate_optional_content_target_uri
 from openviking.resource.feishu_watch_auth import (
@@ -33,6 +42,7 @@ from openviking.server.user_config import (
     effective_resource_add_target,
     effective_skill_add_target,
 )
+from openviking.service.task_tracker import get_task_tracker
 from openviking.storage import VikingDBManager
 from openviking.storage.queuefs import get_queue_manager
 from openviking.storage.transaction import NO_LOCK, LockLease
@@ -96,8 +106,10 @@ _ADD_RESOURCE_ARGS_RESERVED_FIELDS = frozenset(
         "create_parent",
         "telemetry",
         "request_validator",
+        "code_intelligence",
     }
 )
+_CODE_INDEX_SUPPORTED_SOURCE_FORMATS = frozenset({"repository"})
 
 
 @dataclass
@@ -124,6 +136,8 @@ class ResourceService:
         skill_processor: Optional[SkillProcessor] = None,
         watch_scheduler: Optional["WatchScheduler"] = None,
         resource_memory_link_service: Optional["ResourceMemoryLinkService"] = None,
+        config: Any | None = None,
+        code_index_lifecycle: Any | None = None,
     ):
         self._vikingdb = vikingdb
         self._viking_fs = viking_fs
@@ -131,6 +145,8 @@ class ResourceService:
         self._skill_processor = skill_processor
         self._watch_scheduler = watch_scheduler
         self._resource_memory_link_service = resource_memory_link_service
+        self._config = config
+        self._code_index_lifecycle = code_index_lifecycle
         self._background_tasks: set[asyncio.Task[Any]] = set()
 
     def set_dependencies(
@@ -141,6 +157,8 @@ class ResourceService:
         skill_processor: SkillProcessor,
         watch_scheduler: Optional["WatchScheduler"] = None,
         resource_memory_link_service: Optional["ResourceMemoryLinkService"] = None,
+        config: Any | None = None,
+        code_index_lifecycle: Any | None = None,
     ) -> None:
         """Set dependencies (for deferred initialization)."""
         self._vikingdb = vikingdb
@@ -149,6 +167,10 @@ class ResourceService:
         self._skill_processor = skill_processor
         self._watch_scheduler = watch_scheduler
         self._resource_memory_link_service = resource_memory_link_service
+        if config is not None:
+            self._config = config
+        if code_index_lifecycle is not None:
+            self._code_index_lifecycle = code_index_lifecycle
 
     def _get_watch_manager(self) -> Optional["WatchManager"]:
         if not self._watch_scheduler:
@@ -313,6 +335,171 @@ class ResourceService:
         await asyncio.gather(*tasks, return_exceptions=True)
         self._background_tasks.clear()
 
+    def _resolve_code_intelligence_config(
+        self,
+        value: Optional[CodeIntelligenceConfig | Dict[str, Any]],
+    ) -> CodeIntelligenceConfig:
+        if value is not None:
+            return normalize_code_intelligence_config(value)
+        config = self._config
+        if config is None:
+            try:
+                from openviking.server.dependencies import get_server_config
+
+                config = get_server_config()
+            except Exception:
+                config = None
+        return normalize_code_intelligence_config(getattr(config, "code_intelligence", None))
+
+    def _get_code_index_lifecycle(self) -> Any:
+        if self._code_index_lifecycle is not None:
+            return self._code_index_lifecycle
+        if self._viking_fs is None:
+            raise NotInitializedError("VikingFS")
+        config = self._config
+        if config is None:
+            from openviking.server.dependencies import get_server_config
+
+            config = get_server_config()
+        from openviking.codeint import (
+            CodeIndexBuildLifecycle,
+            CodeIndexService,
+            ResourceSnapshotBuilder,
+        )
+        from openviking.codeint.providers import CodegraphProvider
+
+        self._code_index_lifecycle = CodeIndexBuildLifecycle(
+            index_service=CodeIndexService(config=config),
+            snapshot_builder=ResourceSnapshotBuilder(self._viking_fs),
+            provider=CodegraphProvider(),
+        )
+        return self._code_index_lifecycle
+
+    async def _apply_code_index_lifecycle_after_import(
+        self,
+        *,
+        result: Dict[str, Any],
+        ctx: RequestContext,
+        code_intelligence: CodeIntelligenceConfig,
+        timeout: Optional[float] = None,
+    ) -> None:
+        if not (code_intelligence.enabled and code_intelligence.build_on_add_resource):
+            return
+        root_uri = result.get("root_uri")
+        if not isinstance(root_uri, str) or not root_uri:
+            result["code_intelligence"] = _external_code_index_payload(
+                ExternalCodeIndexStatus(
+                    resource_uri="viking://resources",
+                    status=CodeIndexStatus.FAILED,
+                    last_error=_resource_service_code_index_error("resource_uri_missing"),
+                )
+            )
+            return
+        if not _import_result_supports_code_index_build(result):
+            result["code_intelligence"] = _external_code_index_payload(
+                ExternalCodeIndexStatus(resource_uri=root_uri, status=CodeIndexStatus.MISSING)
+            )
+            return
+        if code_intelligence.wait:
+            status = await self._execute_code_index_lifecycle(
+                root_uri=root_uri,
+                ctx=ctx,
+                wait_for_terminal=True,
+                timeout=timeout,
+            )
+            result["code_intelligence"] = _external_code_index_payload(status)
+            return
+        result["code_intelligence"] = _external_code_index_payload(
+            ExternalCodeIndexStatus(resource_uri=root_uri, status=CodeIndexStatus.BUILDING)
+        )
+        background = asyncio.create_task(
+            self._run_code_index_lifecycle_background(root_uri=root_uri, ctx=ctx)
+        )
+        self._background_tasks.add(background)
+        background.add_done_callback(self._background_tasks.discard)
+
+    def _mark_code_index_missing_for_deferred_import(
+        self,
+        *,
+        result: Dict[str, Any],
+        code_intelligence: CodeIntelligenceConfig,
+    ) -> None:
+        if not (code_intelligence.enabled and code_intelligence.build_on_add_resource):
+            return
+        root_uri = result.get("root_uri")
+        if isinstance(root_uri, str) and root_uri:
+            result["code_intelligence"] = _external_code_index_payload(
+                ExternalCodeIndexStatus(resource_uri=root_uri, status=CodeIndexStatus.MISSING)
+            )
+
+    async def _run_code_index_lifecycle_background(
+        self,
+        *,
+        root_uri: str,
+        ctx: RequestContext,
+    ) -> None:
+        await self._execute_code_index_lifecycle(
+            root_uri=root_uri,
+            ctx=ctx,
+            wait_for_terminal=False,
+        )
+
+    async def _execute_code_index_lifecycle(
+        self,
+        *,
+        root_uri: str,
+        ctx: RequestContext,
+        wait_for_terminal: bool = True,
+        timeout: Optional[float] = None,
+    ) -> ExternalCodeIndexStatus:
+        started_at = time.perf_counter()
+        try:
+            lifecycle = self._get_code_index_lifecycle()
+            status = await lifecycle.build_for_resource(
+                root_uri,
+                ctx=ctx,
+                account_id=ctx.account_id,
+                wait_for_terminal=wait_for_terminal,
+                timeout=timeout,
+            )
+            status = sanitize_code_index_status(status)
+            self._log_code_index_terminal_failure(
+                status=status,
+                ctx=ctx,
+                duration_ms=_elapsed_ms(started_at),
+            )
+            return status
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            status = sanitize_code_index_status(
+                ExternalCodeIndexStatus(
+                    resource_uri=root_uri,
+                    status=CodeIndexStatus.FAILED,
+                    last_error=_resource_service_code_index_error("code_index_lifecycle_failed"),
+                )
+            )
+            self._log_code_index_terminal_failure(
+                status=status,
+                ctx=ctx,
+                duration_ms=_elapsed_ms(started_at),
+            )
+            return status
+
+    def _log_code_index_terminal_failure(
+        self,
+        *,
+        status: ExternalCodeIndexStatus,
+        ctx: RequestContext,
+        duration_ms: float,
+    ) -> None:
+        observe_code_index_build_terminal_failure(
+            status=status,
+            account_id=getattr(ctx, "account_id", None),
+            duration_ms=duration_ms,
+            logger=logger,
+        )
+
     async def enqueue_git_add_resource(
         self,
         path: str,
@@ -329,10 +516,12 @@ class ResourceService:
         allow_local_path_resolution: bool = True,
         enforce_public_remote_targets: bool = False,
         args: Optional[Dict[str, Any]] = None,
+        code_intelligence: Optional[CodeIntelligenceConfig | Dict[str, Any]] = None,
         **kwargs,
     ) -> Dict[str, Any]:
         """Start background ingestion for Git repositories while reserving the target URI."""
         self._ensure_initialized()
+        normalized_code_intelligence = self._resolve_code_intelligence_config(code_intelligence)
         normalized_args = self._normalize_add_resource_args(args, watch_interval=watch_interval)
         kwargs.update(normalized_args.processor_kwargs)
 
@@ -343,8 +532,6 @@ class ResourceService:
             parent=parent,
             create_parent=bool(kwargs.get("create_parent", False)),
         )
-
-        from openviking.service.task_tracker import get_task_tracker
 
         resource_lock: LockLease = NO_LOCK
         try:
@@ -393,6 +580,7 @@ class ResourceService:
                 skip_watch_management=skip_watch_management,
                 allow_local_path_resolution=allow_local_path_resolution,
                 enforce_public_remote_targets=enforce_public_remote_targets,
+                code_intelligence=normalized_code_intelligence,
             )
             background = asyncio.create_task(
                 self._run_add_resource_task(
@@ -405,11 +593,22 @@ class ResourceService:
             resource_lock = NO_LOCK
             self._background_tasks.add(background)
             background.add_done_callback(self._background_tasks.discard)
-            return {
+            result: Dict[str, Any] = {
                 "status": "success",
                 "root_uri": root_uri,
                 "task_id": task.task_id,
             }
+            if (
+                normalized_code_intelligence.enabled
+                and normalized_code_intelligence.build_on_add_resource
+            ):
+                result["code_intelligence"] = _external_code_index_payload(
+                    ExternalCodeIndexStatus(
+                        resource_uri=root_uri,
+                        status=CodeIndexStatus.BUILDING,
+                    )
+                )
+            return result
         except Exception:
             await resource_lock.close()
             raise
@@ -422,8 +621,6 @@ class ResourceService:
         add_kwargs: Dict[str, Any],
         resource_lock: LockLease,
     ) -> None:
-        from openviking.service.task_tracker import get_task_tracker
-
         task_tracker = get_task_tracker()
 
         async def _set_stage(stage: str) -> None:
@@ -601,6 +798,7 @@ class ResourceService:
         resource_lock: Optional[LockLease] = None,
         stage_callback: Optional[Callable[[str], Any]] = None,
         args: Optional[Dict[str, Any]] = None,
+        code_intelligence: Optional[CodeIntelligenceConfig | Dict[str, Any]] = None,
         **kwargs,
     ) -> Dict[str, Any]:
         """Add resource to OpenViking (only supports resources scope).
@@ -631,6 +829,8 @@ class ResourceService:
             enforce_public_remote_targets: When True, reject non-public remote hosts and
                 validate each outbound HTTP request URL during fetch.
             args: Parser/accessor-specific options forwarded to the processing chain.
+            code_intelligence: Provider-neutral Code Intelligence V1 options. This is separate
+                from build_index, which remains semantic/vector indexing.
             **kwargs: Extra options forwarded to the parser chain
 
         Returns:
@@ -641,6 +841,7 @@ class ResourceService:
             InvalidArgumentError: If the URI scope is not 'resources'
         """
         self._ensure_initialized()
+        normalized_code_intelligence = self._resolve_code_intelligence_config(code_intelligence)
         normalized_args = self._normalize_add_resource_args(args, watch_interval=watch_interval)
         kwargs.update(normalized_args.processor_kwargs)
         if not to and not parent:
@@ -669,6 +870,7 @@ class ResourceService:
                 skip_watch_management=skip_watch_management,
                 allow_local_path_resolution=allow_local_path_resolution,
                 enforce_public_remote_targets=enforce_public_remote_targets,
+                code_intelligence=normalized_code_intelligence,
                 **kwargs,
             )
 
@@ -708,7 +910,6 @@ class ResourceService:
                 and not allow_local_path_resolution
                 and self._resource_processor is not None
             ):
-                from openviking.service.task_tracker import get_task_tracker
                 from openviking.storage.queuefs import QueueManager, get_queue_manager
                 from openviking.storage.queuefs.understanding_parse_msg import (
                     UnderstandingParseMsg,
@@ -852,11 +1053,16 @@ class ResourceService:
                     watch_auth_state=normalized_args.watch_auth_state,
                     ctx=ctx,
                 )
-                return {
+                result = {
                     "status": "success",
                     "root_uri": root_uri,
                     "task_id": task.task_id,
                 }
+                self._mark_code_index_missing_for_deferred_import(
+                    result=result,
+                    code_intelligence=normalized_code_intelligence,
+                )
+                return result
 
             result = await self._resource_processor.process_resource(
                 path=path,
@@ -922,6 +1128,12 @@ class ResourceService:
                     root_uri=result.get("root_uri"),
                 )
                 telemetry.set("queue.wait.duration_ms", queue_wait_duration_ms)
+            await self._apply_code_index_lifecycle_after_import(
+                result=result,
+                ctx=ctx,
+                code_intelligence=normalized_code_intelligence,
+                timeout=timeout,
+            )
             await self._manage_watch_if_needed(
                 watch_manager=watch_manager,
                 skip_watch_management=skip_watch_management,
@@ -946,8 +1158,6 @@ class ResourceService:
                     timeout=timeout,
                 )
             if not wait:
-                from openviking.service.task_tracker import get_task_tracker
-
                 task_tracker = get_task_tracker()
                 root_uri = result.get("root_uri", "")
                 task = await task_tracker.create(
@@ -1044,8 +1254,6 @@ class ResourceService:
         source_name: Optional[str],
         timeout: Optional[float],
     ) -> None:
-        from openviking.service.task_tracker import get_task_tracker
-
         task_tracker = get_task_tracker()
         request_wait_tracker = get_request_wait_tracker()
         await task_tracker.start(task_id, account_id=ctx.account_id, user_id=ctx.user.user_id)
@@ -1100,8 +1308,6 @@ class ResourceService:
         account_id: str,
         user_id: str,
     ) -> None:
-        from openviking.service.task_tracker import get_task_tracker
-
         task_tracker = get_task_tracker()
         request_wait_tracker = get_request_wait_tracker()
         await task_tracker.start(task_id, account_id=account_id, user_id=user_id)
@@ -1325,8 +1531,6 @@ class ResourceService:
                 )
                 result["queue_status"] = status
             else:
-                from openviking.service.task_tracker import get_task_tracker
-
                 task_tracker = get_task_tracker()
                 task = await task_tracker.create(
                     "add_skill",
@@ -1414,3 +1618,36 @@ class ResourceService:
             }
             for name, s in status.items()
         }
+
+
+def _external_code_index_payload(status: ExternalCodeIndexStatus) -> Dict[str, Any]:
+    return sanitize_code_index_status(status).model_dump(mode="json", exclude_none=True)
+
+
+def _elapsed_ms(started_at: float) -> float:
+    return round((time.perf_counter() - started_at) * 1000, 3)
+
+
+def _import_result_supports_code_index_build(result: Dict[str, Any]) -> bool:
+    if result.get("code_index_supported") is True:
+        return True
+    meta = result.get("meta")
+    if isinstance(meta, dict) and meta.get("code_index_supported") is True:
+        return True
+    source_format = result.get("source_format")
+    if not isinstance(source_format, str):
+        return False
+    return source_format.lower() in _CODE_INDEX_SUPPORTED_SOURCE_FORMATS
+
+
+def _resource_service_code_index_error(code: str) -> CodeIndexLastError:
+    summaries = {
+        "resource_uri_missing": (
+            "Code intelligence build could not resolve an imported resource URI; "
+            "OV search/read remain available."
+        ),
+        "code_index_lifecycle_failed": (
+            "Code intelligence build lifecycle failed; OV search/read remain available."
+        ),
+    }
+    return CodeIndexLastError(code=code, summary=summaries[code])

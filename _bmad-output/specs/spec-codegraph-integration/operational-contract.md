@@ -6,13 +6,15 @@ When code intelligence is enabled for a local directory resource:
 
 1. OV imports the resource through the existing resource pipeline.
 2. `CodeIndexService` creates an OV-managed clean source snapshot workspace in the OV data directory from imported resource materialized contents.
-3. The Codegraph provider is probed and invoked.
+3. The minimal Codegraph provider probe/build adapter checks binary availability, version/schema/capabilities, and OV-managed index path ownership before invoking the build.
 4. Index metadata is written with status and provider details.
 5. Resource import succeeds even if Codegraph fails.
 
-`wait=true` waits for normal OV import work and Codegraph terminal status when code indexing is enabled. Terminal status means `ready`, `failed`, or `incompatible`.
+Top-level `add_resource` `wait` waits for normal OV import work and semantic/vector queue behavior. It does not by itself enable or trigger code index work.
 
-`wait=false` may return while the index is `building`; later code queries must not start ad hoc indexing.
+Nested `code_intelligence.wait=true` waits for Codegraph terminal status only when `code_intelligence.enabled=true` and `code_intelligence.build_on_add_resource=true`. Terminal status means `ready`, `failed`, or `incompatible`.
+
+When `code_intelligence.enabled=false` or `code_intelligence.build_on_add_resource=false`, nested `code_intelligence.wait` does not trigger a code index build. With nested `code_intelligence.wait=false`, add_resource may return while the index is `building`; later code queries must not start ad hoc indexing.
 
 ## Failure Behavior
 

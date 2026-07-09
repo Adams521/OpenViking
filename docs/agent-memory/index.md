@@ -34,6 +34,21 @@ docs/agent-memory/log/YYYY-MM-DD-简短主题.md
 
 ## 日志索引
 
+- [2026-07-09 Vikingbot readonly routing relaxation](log/2026-07-09-vikingbot-readonly-routing-relaxation.md) - 记录 `qa_readonly` 中文/中英混合代码问题路由放宽、hybrid 优先 code tools，以及短本地历史支持追问的边界。
+- [2026-07-09 Codegraph smoke default add-resource chat](log/2026-07-09-codegraph-smoke-default-chat.md) - 记录 `ov add-resource` 省略 code_intelligence 继承 server config、Codegraph 0-based column、Rust/Python ovcli.conf 兼容，以及 `ov code`/`ov chat` 使用 codegraph 的 smoke 验证。
+- [2026-07-09 Vikingbot code tools redaction review fix](log/2026-07-09-vikingbot-code-tools-redaction-review-fix.md) - 记录 Story 4.4 review follow-up：Bot code tools 输出 request URI、不信任 response DTO top-level `resource_uri`，并对 unsafe markers 做大小写不敏感过滤。
+- [2026-07-09 Vikingbot readonly Code Intelligence tools and router](log/2026-07-09-vikingbot-code-tools-router.md) - 记录 Story 4.4 为 Vikingbot `qa_readonly` 增加 6 个 `openviking_code_*` 工具、QueryRouter 路由指导、allowlist 扩展和安全 fallback/redaction。
+- [2026-07-09 MCP readonly Code Intelligence tools](log/2026-07-09-mcp-readonly-code-tools.md) - 记录 Story 4.3 在 `/mcp` 新增 readonly Code Intelligence tools、strict resource URI 校验、service-backed fallback 和输出脱敏边界。
+- [2026-07-08 Codegraph provider stable query protocol](log/2026-07-08-provider-stable-query-protocol.md) - 记录 Story 3.1 provider protocol、normalized query DTO、Codegraph JSON query/call graph/impact parsing 和 provider-boundary sanitization 的实现边界。
+- [2026-07-08 Code Index Wait And Stale Semantics](log/2026-07-08-code-index-wait-stale-semantics.md) - 记录 Story 2.6 对 nested code_intelligence.wait、lock contention terminal wait、source_fingerprint reuse/stale 标记和 query-readiness foundation 的实现边界。
+- [2026-07-08 Code Index Build Failure Isolation](log/2026-07-08-code-index-build-failure-isolation.md) - 记录 Story 2.5 对 code index build 失败隔离、terminal metadata/provider metadata 清洗、用户 warnings 和 admin warning log 的实现边界。
+- [2026-07-08 Code Index Provider Build Thread Offload](log/2026-07-08-code-index-provider-build-thread-offload.md) - 记录 Story 2.4 retry review follow-up：CodeIndexBuildLifecycle 将同步 provider build 放入线程，避免 wait=false 后台构建阻塞事件循环。
+- [2026-07-08 Code Index Lifecycle Supported Import Gate](log/2026-07-08-code-index-lifecycle-supported-import-gate.md) - 记录 Story 2.4 review follow-up：add_resource 只对 repository/显式支持的导入触发 code index lifecycle，unsupported 导入返回 sanitized missing。
+- [2026-07-08 Add Resource Code Index Lifecycle Hook](log/2026-07-08-add-resource-code-index-lifecycle-hook.md) - 记录 Story 2.4 将 add_resource 接入可选 Codegraph 索引构建生命周期，并保持普通资源导入非阻塞可用。
+- [2026-07-08 Code Index Workspace Lifecycle Foundation](log/2026-07-08-code-index-workspace-lifecycle.md) - 记录 Story 2.3 新增 OV-managed code index workspace、snapshot materialization、atomic metadata、per-resource lock 和 promotion foundation。
+- [2026-07-08 Codegraph BMAD 合同修正](log/2026-07-08-codegraph-bmad-correction.md) - 记录 Codegraph Integration spec/planning docs 对齐 V1 freeze 合同、Epic 2 provider probe/build adapter 前移和 wait 语义澄清。
+- [2026-07-08 Code Intelligence models and config](log/2026-07-08-code-intelligence-models-config.md) - 记录 Story 2.1 新增 Code Intelligence V1 模型、HTTP/config 校验和服务参数边界。
+- [2026-07-08 Vikingbot heartbeat disabled for local Feishu bot](log/2026-07-08-vikingbot-heartbeat-disabled.md) - 记录本地 `ov.conf` 关闭 bot heartbeat，避免 `HEARTBEAT_OK` 或 heartbeat 触发的内部消息出现在飞书用户侧。
 - [2026-07-08 Codegraph V1 合同冻结](log/2026-07-08-codegraph-v1-contract-freeze.md) - 记录 Code Intelligence V1 的冻结合同、operation matrix、snapshot/source_fingerprint、外部 status allowlist、native exec 边界和 Epic 2 readiness。
 - [2026-07-08 Codegraph 集成设计草案](log/2026-07-08-codegraph-integration-design.md) - 记录 OpenViking 使用 OV 管理的 resource-scoped Codegraph 索引增强代码智能的设计方向、边界和实施阶段。
 - [2026-07-07 初始化中文 BMAD](log/2026-07-07-bmad-initialized.md) - 记录使用 `bmad-method install` 安装 BMAD 模块、中文配置、输出目录和工具目标。

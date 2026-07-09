@@ -4,7 +4,7 @@ import asyncio
 import json
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
@@ -15,6 +15,9 @@ from vikingbot.config.schema import SessionKey
 from vikingbot.providers.base import LLMProvider
 from vikingbot.sandbox.manager import SandboxManager
 from vikingbot.utils.helpers import ensure_non_empty_assistant_content
+
+if TYPE_CHECKING:
+    from vikingbot.config.schema import Config
 
 
 class SubagentManager:
@@ -36,7 +39,6 @@ class SubagentManager:
         temperature: float = 0.7,
         sandbox_manager: "SandboxManager | None" = None,
     ):
-        from vikingbot.config.schema import ExecToolConfig
 
         self.provider = provider
         self.workspace = workspace
@@ -252,8 +254,8 @@ Summarize this naturally for the user. Keep it brief (1-2 sentences). Do not men
 
     def _build_subagent_prompt(self, task: str, workspace: Path | None = None) -> str:
         """Build a focused system prompt for the subagent."""
-        from datetime import datetime
         import time as _time
+        from datetime import datetime
 
         workspace = workspace or self.workspace
         now = datetime.now().strftime("%Y-%m-%d %H:%M (%A)")

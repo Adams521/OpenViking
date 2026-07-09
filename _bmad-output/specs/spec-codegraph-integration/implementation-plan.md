@@ -11,14 +11,16 @@
 
 - Add `CodeIndexService`.
 - Add metadata/status persistence for code indexes.
+- Create the OV-managed layout: `<ov-data-dir>/code_indexes/<account>/<resource>/active/workspace`, `active/.codegraph`, `builds/`, `metadata.json`, and `build.lock`.
+- Add the minimal Codegraph provider probe/build adapter needed by lifecycle code: binary/version/schema/capability checks, OV-managed index path validation, build invocation, terminal error normalization, and false-ready prevention.
 - Hook local directory `add_resource` to optional code index build.
-- Implement `wait=true` ready/failed behavior.
+- Preserve top-level `add_resource` `wait` for normal resource ingestion/semantic queue behavior. Implement nested `code_intelligence.wait` only for code intelligence builds when `code_intelligence.enabled=true` and `build_on_add_resource=true`.
 - Return warnings when Codegraph fails but resource import succeeds.
 
 ## Phase 2: Stable Code Intelligence API
 
 - Add `CodeIntelligenceProvider` protocol.
-- Add `CodegraphProvider`.
+- Expand `CodegraphProvider` from the Epic 2 probe/build adapter to stable query operations.
 - Add `CodeIntelligenceService`.
 - Add HTTP API.
 - Add unit tests for result normalization, path mapping, fallback, and path redaction.
@@ -38,15 +40,15 @@
 
 ## Phase 5: Maintenance
 
-- Add provider version/schema/capability probe.
 - Add telemetry/observer status for code indexes.
 - Add rebuild/stale handling through existing OV lifecycle.
+- Add provider compatibility regression coverage for version/schema/capability drift.
 - Later evaluate user-scoped resources, Git URL imports, and path ACL.
 
 ## Suggested Epic Shape
 
 1. Foundation and spike validation.
-2. Index lifecycle and resource metadata.
+2. Index lifecycle, minimal provider probe/build adapter, and resource metadata.
 3. Stable provider-backed query service.
-4. CLI/MCP surfaces and native workspace access.
-5. Bot routing, tools, fallback UX, and security hardening.
+4. CLI/MCP/Bot consumption and trusted native workspace access.
+5. Operations compatibility, stale/rebuild handling, and provider regression coverage.

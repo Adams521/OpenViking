@@ -13,6 +13,7 @@ companions:
   - risk-register.md
 sources:
   - ../../../docs/design/2026-07-08-codegraph-integration-design.md
+  - ../../../docs/design/2026-07-08-codegraph-v1-contract-freeze.md
 ---
 
 > **Canonical contract.** This SPEC and the files in `companions:` are the complete, preservation-validated contract for what to build, test, and validate. Source documents listed in frontmatter are for traceability only.
@@ -55,7 +56,8 @@ OpenViking can ingest code resources today, but large C++ repositories need symb
 - First release excludes Git URL import indexing, user-scoped private resource indexes, fine-grained path ACL, and a new realtime watcher.
 - Codegraph indexes live under the OV data directory and do not reuse or expose a user's source checkout `.codegraph`.
 - Query execution never builds an index; index work belongs to `add_resource`, explicit reindex, or existing OV watch/reindex triggers.
-- If code intelligence is enabled with `wait=true`, completion waits for Codegraph `ready` or terminal failure; if disabled or failed, resource import still succeeds with warnings.
+- Top-level `add_resource` `wait` continues to wait for normal resource ingestion and semantic/vector queue behavior. Nested `code_intelligence.wait` controls only code intelligence build completion, and only when `code_intelligence.enabled=true` and `code_intelligence.build_on_add_resource=true`.
+- If code intelligence build-on-add is disabled or code intelligence is disabled, nested `code_intelligence.wait` does not trigger a code index build. If code indexing is enabled and fails, resource import still succeeds with warnings.
 - User-visible results include only `viking://resources/...` URIs, relative paths, line numbers, capped snippets, and normalized metadata.
 - Unmapped provider results are filtered rather than returned with absolute paths.
 - Codegraph is a replaceable provider behind `CodeIntelligenceProvider`; clients do not depend on provider DB schema or CLI output.
@@ -83,8 +85,9 @@ An `xs-perception`-class local C++ repository can be imported with code intellig
 ## Resolved V1 Decisions
 
 - Public enablement uses provider-neutral `code_intelligence.enabled`; `codegraph` is only the V1 provider value.
-- OV data-dir workspaces use clean full-copy source snapshot semantics from imported resource materialized contents. Reflink/copy-on-write may be an internal optimization only.
+- OV data-dir workspaces use clean full-copy source snapshot semantics from imported resource materialized contents under `<ov-data-dir>/code_indexes/<account>/<resource>/active/workspace`, with `active/.codegraph`, `builds/`, `metadata.json`, and `build.lock`. Reflink/copy-on-write may be an internal optimization only.
 - V1 uses Codegraph CLI JSON as the runtime provider backend. In-scope stable operations are `status`, `symbols`, `definition`, `callers`, `callees`, and `impact`; Codegraph-backed `references` and `outline` are deferred until a JSON-capable provider contract is proven.
+- Epic 2 includes the minimal provider probe/build adapter needed to classify `incompatible`, avoid false-ready metadata, and run build lifecycle checks before the full Epic 3 query service.
 - `ov codegraph workspace/exec` is trusted local-process/same-host CLI only. V1 native exec allows readonly Codegraph commands only and is never exposed through HTTP, Bot, or MCP.
 - Codegraph failure warning/status metadata persists internally and external status uses a sanitized allowlist DTO.
 - V1 does not add a global `ov code reindex`; existing resource lifecycle/reindex hooks or resource-scoped extensions own rebuilds.
